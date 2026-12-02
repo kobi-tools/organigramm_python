@@ -59,11 +59,17 @@ py ordner_organigramm_v2.py -h
 
 ## Windows-Installer bauen und veröffentlichen
 
+Der Workflow **Windows-Installer bauen** läuft unter [Actions](https://github.com/kobi-tools/organigramm_python/actions/workflows/windows-release.yml) über **Run workflow**. Er baut das Programm und den Installer, installiert ihn testweise, prüft einen HTML-Export und deinstalliert wieder.
+
+- **Testbau**: Wähle unter **Use workflow from** den Branch und lass das Feld **tag** leer. Der Installer liegt nach dem Lauf unten auf der Seite des Laufs unter **Artifacts**. Er heißt zum Beispiel `Ordner-Organigramm-1.3.0-Test-regeluebernahme-3af4990-Setup.exe` und bleibt 14 Tage abrufbar. Es entsteht kein Release.
+- **Release**: Erhöhe zuerst die Version in `version_info.txt` und bringe die Änderung nach `main`. Starte den Workflow auf `main` und trage die Version als Tag ein, zum Beispiel `v1.3.0`. Fehlt der Tag, legt der Workflow ihn an, sofern `version_info.txt` dieselbe Version enthält. Danach hängt er den Installer an das neue Release.
+
+Ein mit `git push origin v1.3.0` hochgeladener Tag startet das Release weiterhin auch ohne Klick.
+
+Lokal geht es ohne GitHub so:
+
 1. Mit Python 3.14 für Windows x64 im Repository `bauen.bat` ausführen. PyInstaller erzeugt den Programmordner `dist\Ordner-Organigramm`.
 2. In [Inno Setup 6.6 oder neuer](https://jrsoftware.org/inno-setup/downloads) die Datei `installer\Ordner-Organigramm.iss` öffnen und **Build → Compile** wählen. Das Setup landet in `dist\` und übernimmt die Versionsnummer aus dem Programm.
-3. Für eine neue GitHub-Version die Versionsangaben in `version_info.txt` aktualisieren und den Commit pushen. Einen passenden Tag wie `v1.2.2` anlegen und mit `git push origin v1.2.2` hochladen. Der [Release-Workflow](https://github.com/kobi-tools/organigramm_python/actions) baut und testet den Installer und hängt ihn an das neue Release.
-
-Für einen bereits vorhandenen Tag kannst du den Workflow **Windows-Installer veröffentlichen** unter **Actions → Run workflow** manuell starten.
 
 ## Lizenz
 
