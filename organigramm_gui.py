@@ -310,6 +310,8 @@ class Fenster(tk.Tk):
         ziel = tk.StringVar(master=dialog, value=web.gespeichertes_ziel())
         schluessel = tk.StringVar(master=dialog)
         merken = tk.BooleanVar(master=dialog, value=schluesselspeicher.VERFUEGBAR)
+        einstellungen = web.einstellungen_laden()
+        modus = tk.StringVar(master=dialog, value=web.MODI[einstellungen["modus"]])
         ttk.Label(rahmen, text=f"{ordner} · {tiefe_text}", wraplength=420).grid(row=0, column=0, sticky="w")
         ttk.Label(rahmen, text="Adresse der Ablage").grid(row=1, column=0, sticky="w", pady=(12, 2))
         adresse = ttk.Entry(rahmen, textvariable=ziel, width=50)
@@ -321,8 +323,23 @@ class Fenster(tk.Tk):
             ttk.Checkbutton(
                 rahmen, text="Schlüssel auf diesem Rechner merken", variable=merken,
             ).grid(row=5, column=0, sticky="w", pady=(8, 0))
+
+        ttk.Label(rahmen, text="Ablageregeln aus anderen Quellen (z. B. gleicher Ordner auf anderem Laufwerk)").grid(
+            row=6, column=0, sticky="w", pady=(14, 2))
+        regelzeile = ttk.Frame(rahmen)
+        regelzeile.grid(row=7, column=0, sticky="ew")
+        ttk.Combobox(regelzeile, textvariable=modus, values=list(web.MODI.values()), state="readonly",
+                     width=38).grid(row=0, column=0, sticky="w")
+        if einstellungen["gemerkt"]:
+            def vergessen():
+                einstellungen["gemerkt"] = {}
+                web.einstellungen_speichern(einstellungen)
+                knopf_vergessen.destroy()
+            knopf_vergessen = ttk.Button(
+                regelzeile, text=f"Gemerkte Antworten vergessen ({len(einstellungen['gemerkt'])})", command=vergessen)
+            knopf_vergessen.grid(row=0, column=1, padx=(8, 0))
         aktionen = ttk.Frame(rahmen)
-        aktionen.grid(row=6, column=0, sticky="e", pady=(14, 0))
+        aktionen.grid(row=8, column=0, sticky="e", pady=(14, 0))
 
         bisheriges_ziel = None
 
@@ -356,6 +373,8 @@ class Fenster(tk.Tk):
                 messagebox.showinfo(dialog.title(), str(fehler), parent=dialog)
                 return "break"
             schluessel_merken = merken.get()
+            einstellungen["modus"] = next(k for k, text in web.MODI.items() if text == modus.get())
+            web.einstellungen_speichern(einstellungen)
             dialog.destroy()
             self.arbeit_beginnen()
             self.status.set("Lese den Ordnerbaum für die Website …")
@@ -374,10 +393,15 @@ class Fenster(tk.Tk):
         (passwort if ziel.get() else adresse).focus_set()
 
     def web_arbeiten(self, ordner, tiefe, server, schluessel, merken):
+        def melde(text: str):
+            # Leser meldet „... 250 Ordner gelesen“, ohne Zähler wirkt das Fenster wie hängengeblieben
+            zahl = " ".join(text.split()).lstrip(". ")
+            self.nachrichten.put(("status", f"Lese den Ordnerbaum für die Website … {zahl}"))
+
         try:
-            struktur = kern.struktur_lesen(ordner, tiefe)
+            struktur = kern.struktur_lesen(ordner, tiefe, melde)
             self.nachrichten.put(("status", "Übertrage Ordnerbaum an die Website …"))
-            adresse = web.veroeffentliche(server, schluessel, struktur)
+            adresse, antwort = web.veroeffentliche(server, schluessel, struktur)
         except (OSError, ValueError, RecursionError) as fehler:
             self.nachrichten.put(("web_fehler", str(fehler)))
             return
@@ -386,7 +410,142 @@ class Fenster(tk.Tk):
             schluesselspeicher.speichern(adresse, schluessel if merken else "")
         except OSError:
             status = "Veröffentlicht. Windows konnte den gespeicherten Schlüssel nicht aktualisieren."
-        self.nachrichten.put(("web_fertig", (adresse, status)))
+        veroeffentlicht = {"adresse": adresse, "schluessel": schluessel, "quelle": antwort.get("quelle"),
+                           "pfad": struktur["pfad"], "vorschlaege": antwort["vorschlaege"]}
+        self.nachrichten.put(("web_fertig", (veroeffentlicht, status)))
+
+    # ------------------------------------------------------------------------
+    # Ablageregeln aus anderen Quellen übernehmen
+    # ------------------------------------------------------------------------
+
+    def regeln_anbieten(self, v: dict, status: str):
+        """Nach dem Veröffentlichen: je nach Einstellung fragen, automatisch kopieren oder nichts tun."""
+        einstellungen = web.einstellungen_laden()
+        schluessel = web.merk_schluessel(v["adresse"], v["quelle"])
+        art, vorschlag = web.entscheidung(
+            v["vorschlaege"] if v["quelle"] else [], einstellungen["modus"], einstellungen["gemerkt"].get(schluessel))
+        if art == "kopie":
+            self.regeln_uebernehmen(v, vorschlag, "kopie", status)
+        elif art == "fragen":
+            self.status.set(f"{status} Es gibt passende Ablageregeln aus einer anderen Quelle.")
+            self.regeln_fragen(v, status, einstellungen, schluessel)
+        else:
+            self.web_abschliessen(v["adresse"], status)
+
+    def regeln_fragen(self, v: dict, status: str, einstellungen: dict, merk_schluessel: str):
+        dialog = tk.Toplevel(self)
+        dialog.title("Ablageregeln übernehmen?")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        dialog.grab_set()
+        rahmen = ttk.Frame(dialog, padding=18)
+        rahmen.grid(sticky="nsew")
+        rahmen.columnconfigure(0, weight=1)
+
+        vorschlaege = v["vorschlaege"]
+        ttk.Label(
+            rahmen, wraplength=460, justify="left",
+            text=f"{v['pfad']} ist veröffentlicht. Für einige Ordner darin gibt es schon Ablageregeln "
+                 "aus einer anderen Quelle. Welche sollen übernommen werden?",
+        ).grid(row=0, column=0, sticky="w")
+
+        quelle = tk.IntVar(master=dialog, value=0)
+        liste = ttk.Frame(rahmen)
+        liste.grid(row=1, column=0, sticky="ew", pady=(10, 4))
+        for i, vorschlag in enumerate(vorschlaege):
+            ttk.Radiobutton(
+                liste, variable=quelle, value=i,
+                text=f"{web.quellen_name(vorschlag)}   ·   {vorschlag['quote']} % passend   ·   "
+                     f"{vorschlag['fuellbar']} Regeln für leere Ordner",
+            ).grid(row=i, column=0, sticky="w", pady=1)
+
+        art = tk.StringVar(master=dialog, value="kopie")
+        arten = ttk.LabelFrame(rahmen, text="Wie?", padding=(10, 4, 10, 6))
+        arten.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        for zeile, (wert, text) in enumerate((
+            ("kopie", "Einmalig kopieren – füllt nur leere Ordner, danach getrennt pflegen"),
+            ("verknuepfen", "Dauerhaft verknüpfen – beide zeigen immer dieselben Regeln"),
+            ("nichts", "Nichts übernehmen"),
+        )):
+            ttk.Radiobutton(arten, variable=art, value=wert, text=text).grid(row=zeile, column=0, sticky="w", pady=1)
+
+        ttk.Label(
+            rahmen, style="Hinweis.TLabel", wraplength=460, justify="left",
+            text="Vorhandene Regeln werden nicht überschrieben und nichts wird gelöscht. Jede Übernahme steht "
+                 "im Versionsverlauf und lässt sich in der Webansicht unter „Quellen“ rückgängig machen.",
+        ).grid(row=3, column=0, sticky="w", pady=(10, 0))
+
+        merken = tk.BooleanVar(master=dialog, value=False)
+        merken_knopf = ttk.Checkbutton(
+            rahmen, variable=merken, text="Für diesen Ordner merken und nicht mehr fragen")
+        merken_knopf.grid(row=4, column=0, sticky="w", pady=(10, 0))
+
+        aktionen = ttk.Frame(rahmen)
+        aktionen.grid(row=5, column=0, sticky="e", pady=(14, 0))
+        ok = ttk.Button(aktionen, style="Haupt.TButton")
+
+        def aktualisieren(*_):
+            wahl = art.get()
+            # Eine Verknüpfung bleibt ohnehin bestehen, merken gilt nur für Kopie oder „nichts“
+            merken_knopf.configure(state="disabled" if wahl == "verknuepfen" else "normal")
+            vorschlag = vorschlaege[quelle.get()]
+            ok.configure(text={
+                "kopie": f"{vorschlag['fuellbar']} Regeln übernehmen",
+                "verknuepfen": "Verknüpfen",
+                "nichts": "Ohne Regeln fertig",
+            }[wahl])
+
+        def spaeter():
+            dialog.destroy()
+            self.web_abschliessen(v["adresse"], status)
+
+        def bestaetigen(_event=None):
+            wahl, vorschlag = art.get(), vorschlaege[quelle.get()]
+            if merken.get() and wahl != "verknuepfen":
+                einstellungen["gemerkt"][merk_schluessel] = {"von": vorschlag["quelle"] if wahl == "kopie" else None}
+                web.einstellungen_speichern(einstellungen)
+            dialog.destroy()
+            if wahl == "nichts":
+                self.web_abschliessen(v["adresse"], status)
+            else:
+                self.regeln_uebernehmen(v, vorschlag, wahl, status)
+            return "break"
+
+        art.trace_add("write", aktualisieren)
+        quelle.trace_add("write", aktualisieren)
+        aktualisieren()
+        ok.configure(command=bestaetigen)
+        ttk.Button(aktionen, text="Später entscheiden", command=spaeter).grid(row=0, column=0, padx=(0, 8))
+        ok.grid(row=0, column=1)
+        dialog.protocol("WM_DELETE_WINDOW", spaeter)
+        dialog.bind("<Return>", bestaetigen)
+        dialog.bind("<Escape>", lambda _: spaeter())
+        ok.focus_set()
+
+    def regeln_uebernehmen(self, v: dict, vorschlag: dict, art: str, status: str):
+        name = web.quellen_name(vorschlag)
+        self.status.set(f"Übernehme Ablageregeln aus {name} …")
+
+        def arbeiten():
+            try:
+                ergebnis = web.uebernehmen(v["adresse"], v["schluessel"], vorschlag["quelle"], v["quelle"], art)
+            except ValueError as fehler:
+                self.nachrichten.put(("regeln_fehler", (v["adresse"], f"{status} Regeln nicht übernommen.",
+                                                        f"Die Ablageregeln wurden nicht übernommen:\n{fehler}")))
+                return
+            if art == "verknuepfen":
+                text = f"Veröffentlicht und mit {name} verknüpft. Beide zeigen jetzt dieselben Ablageregeln."
+            else:
+                text = f"Veröffentlicht. {ergebnis.get('anzahl', 0)} Ablageregeln aus {name} übernommen."
+            self.nachrichten.put(("regeln_fertig", (v["adresse"], text)))
+
+        threading.Thread(target=arbeiten, daemon=True).start()
+        self.after(100, self.nachrichten_holen)
+
+    def web_abschliessen(self, adresse: str, status: str):
+        self.arbeit_beendet(True)
+        self.status.set(status)
+        webbrowser.open(adresse)
 
     def arbeiten(self, teile: list):
         """Läuft im Hintergrund, damit das Fenster bedienbar bleibt."""
@@ -413,10 +572,15 @@ class Fenster(tk.Tk):
                     self.fertig(inhalt)
                     return
                 elif art == "web_fertig":
-                    adresse, status = inhalt
-                    self.arbeit_beendet(True)
-                    self.status.set(status)
-                    webbrowser.open(adresse)
+                    self.regeln_anbieten(*inhalt)
+                    return
+                elif art == "regeln_fertig":
+                    self.web_abschliessen(*inhalt)
+                    return
+                elif art == "regeln_fehler":
+                    adresse, status, text = inhalt
+                    self.web_abschliessen(adresse, status)
+                    messagebox.showwarning(TITEL, text, parent=self)
                     return
                 elif art == "web_fehler":
                     self.gescheitert(inhalt, "Veröffentlichen fehlgeschlagen.")

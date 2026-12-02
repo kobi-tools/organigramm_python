@@ -44,6 +44,7 @@ import hashlib
 import html
 import math
 import os
+import queue
 import re
 import shutil
 import stat
@@ -52,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -125,6 +127,10 @@ VERSTECKTE_IGNORIEREN = True
 IST_WINDOWS = os.name == "nt"
 VERSTECKT = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM
 VERKNUEPFUNG = stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+# So viele Ordner werden gleichzeitig gelesen. Auf Netzlaufwerken wartet jeder
+# Ordner vor allem auf den Server, parallel geht das um ein Vielfaches schneller.
+GLEICHZEITIG_LESEN = 16
 
 # Akzentfarben für die Hauptordner (werden der Reihe nach vergeben)
 FARBEN = [
@@ -224,24 +230,48 @@ class Leser:
         ordner.sort(key=lambda e: natuerlich(e.name))
         return ordner, dateien, ""
 
-    def lies(self, pfad: str, name: str, ebene: int = 0) -> Ordner:
-        knoten = Ordner(name=name)
-        unterordner, knoten.dateien, knoten.fehler = self.inhalt(pfad)
-        self.anzahl += 1
-        if self.anzahl % 250 == 0:
-            self.melde(f"  ... {self.anzahl} Ordner gelesen")
+    def lies(self, pfad: str, name: str) -> Ordner:
+        """Liest den Baum mit mehreren Threads. Reihenfolge und Inhalt bleiben wie beim
+        Lesen nacheinander, weil jeder Ordner seine Kinder vorab sortiert anlegt."""
+        wurzel = Ordner(name=name)
+        fertig = queue.SimpleQueue()
 
-        if self.cfg.tiefe and ebene >= self.cfg.tiefe:
-            knoten.tiefer = len(unterordner)
-            return knoten
+        def auftrag(knoten, pfad, ebene):
+            try:
+                fertig.put((knoten, ebene, self.inhalt(pfad), None))
+            except BaseException as fehler:  # nicht im Thread verlieren, sonst wartet lies() ewig
+                fertig.put((knoten, ebene, None, fehler))
 
-        for e in unterordner:
-            if attribute(e) & VERKNUEPFUNG:
-                # Verknüpfte Ordner (Junctions) nur nennen, nicht hineingehen
-                knoten.kinder.append(Ordner(name=e.name, verknuepfung=True))
-            else:
-                knoten.kinder.append(self.lies(e.path, e.name, ebene + 1))
-        return knoten
+        pool = ThreadPoolExecutor(max_workers=GLEICHZEITIG_LESEN, thread_name_prefix="ordner-lesen")
+        try:
+            pool.submit(auftrag, wurzel, pfad, 0)
+            offen = 1
+            while offen:
+                knoten, ebene, inhalt, fehler = fertig.get()
+                offen -= 1
+                if fehler is not None:
+                    raise fehler
+                unterordner, knoten.dateien, knoten.fehler = inhalt
+                self.anzahl += 1
+                if self.anzahl % 250 == 0:
+                    self.melde(f"  ... {self.anzahl} Ordner gelesen")
+
+                if self.cfg.tiefe and ebene >= self.cfg.tiefe:
+                    knoten.tiefer = len(unterordner)
+                    continue
+
+                for e in unterordner:
+                    if attribute(e) & VERKNUEPFUNG:
+                        # Verknüpfte Ordner (Junctions) nur nennen, nicht hineingehen
+                        knoten.kinder.append(Ordner(name=e.name, verknuepfung=True))
+                    else:
+                        kind = Ordner(name=e.name)
+                        knoten.kinder.append(kind)
+                        pool.submit(auftrag, kind, e.path, ebene + 1)
+                        offen += 1
+        finally:
+            pool.shutdown(cancel_futures=True)
+        return wurzel
 
 
 def anzahl_ordner(k: Ordner) -> int:

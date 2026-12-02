@@ -18,6 +18,14 @@ Im Web veröffentlichen
   Die Anwendung öffnet die Website nach erfolgreicher Übertragung.
   Die Adresse bleibt gespeichert. Mit „Schlüssel auf diesem Rechner merken“
   speichert Windows den Schlüssel für diese Adresse nach erfolgreichem Upload.
+  Die Statuszeile zählt beim Einlesen die gelesenen Ordner mit.
+
+Ablageregeln aus anderen Quellen
+  Gibt es für denselben Ordneraufbau schon Regeln, z. B. auf W: statt Z:,
+  bietet das Programm nach dem Upload an, sie zu übernehmen. Übernommen wird
+  nur in Ordner ohne Regel, nichts wird überschrieben oder gelöscht.
+  Ob gefragt, automatisch übernommen oder nichts angeboten wird, stellst du
+  im Fenster "Web veröffentlichen" ein.
 
 Gut zu wissen
   "+ 72 weitere"  Der Ordner hat mehr Unterordner, als aufgelistet sind.

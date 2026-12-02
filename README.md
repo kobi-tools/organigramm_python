@@ -35,6 +35,18 @@ Wähle **Ordner** und **Tiefe** wie gewohnt. Öffne **Web veröffentlichen …**
 
 Die Webablage muss Veröffentlichungen unterstützen. Adresse und Schlüssel bekommst du von der Person, die sie betreibt. **Erstellen** speichert weiterhin die PDF-, HTML- und Textdateien.
 
+Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend Ordnern geht das um ein Vielfaches schneller als Ordner für Ordner. Die Statuszeile zählt die bereits gelesenen Ordner mit.
+
+#### Ablageregeln aus anderen Quellen
+
+Die Webablage speichert Regeln pro Quellordner. `W:\Ablage` und `Z:\Ablage` sind deshalb zwei Quellen, auch wenn sie gleich aufgebaut sind. Nach dem Upload prüft die Ablage, ob es in einer anderen Quelle Regeln für Ordner mit demselben relativen Pfad gibt. Was dann passiert, legst du im Dialog **Web veröffentlichen** fest:
+
+- **Immer fragen**: Ein Dialog zeigt die passenden Quellen mit dem Anteil passender Regeln. Du kannst **einmalig kopieren**, **dauerhaft verknüpfen** oder nichts übernehmen.
+- **Automatisch übernehmen, wenn eindeutig**: Kopiert ohne Rückfrage, wenn eine Quelle zu mindestens 95 % passt und keine andere zu 50 % oder mehr. Sonst fragt das Programm.
+- **Nicht anbieten**: Es kommt keine Frage.
+
+Eine Kopie füllt nur Ordner ohne Regel. Vorhandene Regeln werden nicht überschrieben, und nichts wird gelöscht. Jede Übernahme steht im Versionsverlauf der Webansicht und lässt sich dort unter **Quellen** rückgängig machen. Mit **Für diesen Ordner merken und nicht mehr fragen** gilt deine Antwort beim nächsten Upload desselben Ordners. Kommen in der gemerkten Quelle neue Regeln für leere Ordner hinzu, übernimmt das Programm sie dann ohne Rückfrage. **Gemerkte Antworten vergessen** setzt das zurück.
+
 ## Aus dem Quelltext starten
 
 Es werden keine Zusatzpakete gebraucht. Entwickelt und getestet mit Python 3.14.
