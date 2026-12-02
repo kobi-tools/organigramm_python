@@ -52,6 +52,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -195,10 +196,18 @@ def attribute(eintrag) -> int:
         return 0
 
 
+class Abgebrochen(Exception):
+    """Das Einlesen wurde auf Wunsch abgebrochen."""
+
+
 class Leser:
-    def __init__(self, cfg, melde=print):
+    def __init__(self, cfg, melde=print, fortschritt=None, abbruch=None):
+        """fortschritt(anzahl, fertig) bekommt etwa fünfmal pro Sekunde den Zwischenstand.
+        Ist abbruch (threading.Event) gesetzt, endet lies() mit Abgebrochen."""
         self.cfg = cfg
         self.melde = melde
+        self.fortschritt = fortschritt
+        self.abbruch = abbruch
         self.muster = [m.casefold() for m in cfg.ignorieren]
         self.anzahl = 0
 
@@ -235,14 +244,24 @@ class Leser:
         Lesen nacheinander, weil jeder Ordner seine Kinder vorab sortiert anlegt."""
         wurzel = Ordner(name=name)
         fertig = queue.SimpleQueue()
+        stopp = threading.Event()
+
+        def gestoppt():
+            return stopp.is_set() or (self.abbruch is not None and self.abbruch.is_set())
 
         def auftrag(knoten, pfad, ebene):
+            # Nach einem Abbruch oder Fehler nicht mehr ins Netz gehen. Wartende Aufträge sind
+            # so sofort erledigt, auch wenn das Programm gerade beendet wird.
+            if gestoppt():
+                fertig.put((knoten, ebene, None, Abgebrochen()))
+                return
             try:
                 fertig.put((knoten, ebene, self.inhalt(pfad), None))
             except BaseException as fehler:  # nicht im Thread verlieren, sonst wartet lies() ewig
                 fertig.put((knoten, ebene, None, fehler))
 
         pool = ThreadPoolExecutor(max_workers=GLEICHZEITIG_LESEN, thread_name_prefix="ordner-lesen")
+        gemeldet = time.monotonic()
         try:
             pool.submit(auftrag, wurzel, pfad, 0)
             offen = 1
@@ -251,10 +270,15 @@ class Leser:
                 offen -= 1
                 if fehler is not None:
                     raise fehler
+                if gestoppt():
+                    raise Abgebrochen()
                 unterordner, knoten.dateien, knoten.fehler = inhalt
                 self.anzahl += 1
                 if self.anzahl % 250 == 0:
                     self.melde(f"  ... {self.anzahl} Ordner gelesen")
+                if self.fortschritt and time.monotonic() - gemeldet >= 0.2:
+                    gemeldet = time.monotonic()
+                    self.fortschritt(self.anzahl, False)
 
                 if self.cfg.tiefe and ebene >= self.cfg.tiefe:
                     knoten.tiefer = len(unterordner)
@@ -270,7 +294,10 @@ class Leser:
                         pool.submit(auftrag, kind, e.path, ebene + 1)
                         offen += 1
         finally:
+            stopp.set()
             pool.shutdown(cancel_futures=True)
+        if self.fortschritt:
+            self.fortschritt(self.anzahl, True)
         return wurzel
 
 
@@ -278,7 +305,7 @@ def anzahl_ordner(k: Ordner) -> int:
     return sum(1 + anzahl_ordner(c) for c in k.kinder + k.versteckt)
 
 
-def struktur_lesen(pfad: str, tiefe: int, melde=print) -> dict:
+def struktur_lesen(pfad: str, tiefe: int, melde=print, fortschritt=None, abbruch=None) -> dict:
     """Liest den ungekürzten Ordnerbaum für die Webansicht."""
     def als_daten(ordner):
         daten = {"name": ordner.name, "kinder": [als_daten(kind) for kind in ordner.kinder]}
@@ -290,7 +317,7 @@ def struktur_lesen(pfad: str, tiefe: int, melde=print) -> dict:
 
     wurzel = os.path.abspath(os.path.expandvars(os.path.expanduser(pfad)))
     cfg = einstellungen(["--tiefe", str(tiefe), "--", wurzel])
-    baum = Leser(cfg, melde).lies(wurzel, os.path.basename(wurzel.rstrip("\\/")) or wurzel)
+    baum = Leser(cfg, melde, fortschritt, abbruch).lies(wurzel, os.path.basename(wurzel.rstrip("\\/")) or wurzel)
     if baum.fehler:
         raise ValueError(f"{wurzel}: {baum.fehler}")
     return {
@@ -1069,8 +1096,9 @@ class Ergebnis:
     aufgefuehrt: int = 0
 
 
-def erstelle(cfg, melde=print) -> Ergebnis:
-    """Liest den Ordner und schreibt PDF, HTML und TXT. Fortschritt geht an melde()."""
+def erstelle(cfg, melde=print, fortschritt=None, abbruch=None) -> Ergebnis:
+    """Liest den Ordner und schreibt PDF, HTML und TXT. Fortschritt geht an melde().
+    fortschritt und abbruch gelten wie bei Leser nur für das Einlesen."""
     # In CMD wird aus "D:\Ordner\" ein D:\Ordner" - das Anführungszeichen entfernen
     roh = cfg.ordner.strip().strip('"').strip()
     if not roh:
@@ -1096,7 +1124,7 @@ def erstelle(cfg, melde=print) -> Ergebnis:
     umfang = f"bis Ebene {cfg.tiefe}" if cfg.tiefe else "alle Ebenen"
     melde(f"Lese Ordnerstruktur ({umfang}):\n  {wurzel}")
     start = time.time()
-    leser = Leser(cfg, melde)
+    leser = Leser(cfg, melde, fortschritt, abbruch)
     baum = leser.lies(wurzel, name)
     if baum.fehler:
         raise OrganigrammFehler(f"Der Ordner kann nicht gelesen werden ({baum.fehler}):\n  {wurzel}")

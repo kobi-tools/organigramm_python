@@ -12,10 +12,12 @@ Zum Verteilen als .exe: bauen.bat
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, font, messagebox, ttk
@@ -54,6 +56,66 @@ def tiefe_text(tiefe: int) -> str:
     return next((text for text, wert in TIEFEN.items() if wert == tiefe), "4 Ebenen")
 
 
+# ----------------------------------------------------------------------------
+# Fortschritt: Die Ordnerzahl vom letzten Mal dient als Schätzung für Balken und Restzeit
+# ----------------------------------------------------------------------------
+
+def ordnerzahl_schluessel(ordner: str, tiefe: int) -> str:
+    pfad = os.path.abspath(os.path.expandvars(os.path.expanduser(ordner)))
+    return f"{os.path.normcase(pfad)}|{tiefe}"
+
+
+def ordnerzahlen_datei():
+    return web.programm_ordner() / "ordnerzahlen.json"
+
+
+def ordnerzahl_laden(ordner: str, tiefe: int) -> int:
+    try:
+        zahl = json.loads(ordnerzahlen_datei().read_text(encoding="utf-8")).get(ordnerzahl_schluessel(ordner, tiefe))
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return zahl if type(zahl) is int and zahl > 0 else 0
+
+
+def ordnerzahl_merken(ordner: str, tiefe: int, anzahl: int):
+    datei = ordnerzahlen_datei()
+    try:
+        zahlen = json.loads(datei.read_text(encoding="utf-8"))
+        if not isinstance(zahlen, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        zahlen = {}
+    zahlen[ordnerzahl_schluessel(ordner, tiefe)] = anzahl
+    try:
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        datei.write_text(json.dumps(zahlen, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def zahl(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
+def dauer_text(sekunden: float) -> str:
+    if sekunden < 45:
+        return "weniger als 1 Min."
+    return f"ca. {max(1, round(sekunden / 60))} Min."
+
+
+def fortschritt_text(anzahl: int, erwartet: int, sekunden: float) -> str:
+    """„12.500 von ca. 31.000 Ordnern · noch ca. 2 Min.“ oder ohne Schätzung mit Laufzeit."""
+    if erwartet and anzahl <= erwartet:
+        text = f"{zahl(anzahl)} von ca. {zahl(erwartet)} Ordnern"
+        if sekunden >= 3 and anzahl >= 100:
+            text += f" · noch {dauer_text((erwartet - anzahl) * sekunden / anzahl)}"
+        return text
+    text = f"{zahl(anzahl)} Ordner gelesen"
+    if erwartet:
+        text += ", mehr als beim letzten Mal"
+    return f"{text} · {int(sekunden // 60)}:{int(sekunden % 60):02d}"
+
+
 class Fenster(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -77,6 +139,8 @@ class Fenster(tk.Tk):
 
         self.nachrichten = queue.Queue()
         self.laeuft = False
+        self.abbruch = threading.Event()
+        self.lesen = {}
         self.ergebnis = None
 
         self.ordner = tk.StringVar(value=kern.ORDNER)
@@ -152,6 +216,9 @@ class Fenster(tk.Tk):
         self.knopf_ziel.grid(row=0, column=1, padx=(0, 12))
         self.knopf_start = ttk.Button(knoepfe, text="Erstellen", style="Haupt.TButton", command=self.starten)
         self.knopf_start.grid(row=0, column=2)
+        self.knopf_abbrechen = ttk.Button(knoepfe, text="Abbrechen", command=self.abbrechen)
+        self.knopf_abbrechen.grid(row=0, column=3, padx=(6, 0))
+        self.knopf_abbrechen.grid_remove()
         self.knopf_start.focus_set()
 
         link = ttk.Label(rahmen, text="Quellcode: Github", style="Link.TLabel", cursor="hand2")
@@ -278,17 +345,55 @@ class Fenster(tk.Tk):
         self.ergebnis = None
         self.knopf_ergebnis.configure(state="disabled")
         self.knopf_ziel.configure(state="disabled")
-        self.arbeit_beginnen()
-        self.status.set("Lese Ordnerstruktur ...")
+        self.arbeit_beginnen(teile[-1], TIEFEN[self.tiefe.get()], "Lese Ordnerstruktur …")
         threading.Thread(target=self.arbeiten, args=(teile,), daemon=True).start()
         self.after(100, self.nachrichten_holen)
 
-    def arbeit_beginnen(self):
+    def arbeit_beginnen(self, ordner: str, tiefe: int, text: str):
         self.laeuft = True
+        self.abbruch = threading.Event()
+        self.lesen = {"ordner": ordner, "tiefe": tiefe, "text": text, "start": time.monotonic(),
+                      "erwartet": ordnerzahl_laden(ordner, tiefe)}
         self.knopf_start.configure(state="disabled")
         self.knopf_web.configure(state="disabled")
-        self.balken.configure(mode="indeterminate", value=0)
-        self.balken.start(12)
+        self.knopf_abbrechen.configure(state="normal")
+        self.knopf_abbrechen.grid()
+        if self.lesen["erwartet"]:
+            self.balken.configure(mode="determinate", value=0)
+        else:
+            self.balken.configure(mode="indeterminate", value=0)
+            self.balken.start(12)
+        self.status.set(text)
+
+    def fortschritt_melden(self, anzahl: int, fertig: bool):
+        """Läuft im Lese-Thread und reicht den Stand an das Fenster weiter."""
+        self.nachrichten.put(("fortschritt", (anzahl, fertig)))
+
+    def fortschritt_zeigen(self, anzahl: int, fertig: bool):
+        lesen = self.lesen
+        if fertig:
+            ordnerzahl_merken(lesen["ordner"], lesen["tiefe"], anzahl)
+            # Hochladen oder PDF lassen sich nicht abbrechen
+            self.knopf_abbrechen.grid_remove()
+            self.balken.configure(mode="indeterminate")
+            self.balken.start(12)
+            return
+        if self.abbruch.is_set():
+            return
+        erwartet = lesen["erwartet"]
+        if erwartet:
+            self.balken.configure(value=min(99, 100 * anzahl / erwartet))
+        sekunden = time.monotonic() - lesen["start"]
+        self.status.set(f"{lesen['text']} {fortschritt_text(anzahl, erwartet, sekunden)}")
+
+    def abbrechen(self):
+        self.abbruch.set()
+        self.knopf_abbrechen.configure(state="disabled")
+        self.status.set("Wird abgebrochen …")
+
+    def abgebrochen(self, status: str):
+        self.arbeit_beendet(False)
+        self.status.set(status)
 
     def web_starten(self):
         if self.laeuft:
@@ -376,8 +481,7 @@ class Fenster(tk.Tk):
             einstellungen["modus"] = next(k for k, text in web.MODI.items() if text == modus.get())
             web.einstellungen_speichern(einstellungen)
             dialog.destroy()
-            self.arbeit_beginnen()
-            self.status.set("Lese den Ordnerbaum für die Website …")
+            self.arbeit_beginnen(ordner, TIEFEN[tiefe_text], "Lese den Ordnerbaum für die Website …")
             threading.Thread(
                 target=self.web_arbeiten,
                 args=(ordner, TIEFEN[tiefe_text], server, schluessel_text, schluessel_merken),
@@ -393,15 +497,14 @@ class Fenster(tk.Tk):
         (passwort if ziel.get() else adresse).focus_set()
 
     def web_arbeiten(self, ordner, tiefe, server, schluessel, merken):
-        def melde(text: str):
-            # Leser meldet „... 250 Ordner gelesen“, ohne Zähler wirkt das Fenster wie hängengeblieben
-            zahl = " ".join(text.split()).lstrip(". ")
-            self.nachrichten.put(("status", f"Lese den Ordnerbaum für die Website … {zahl}"))
-
         try:
-            struktur = kern.struktur_lesen(ordner, tiefe, melde)
+            # Den Zwischenstand liefert fortschritt_melden, die Textmeldungen braucht es hier nicht
+            struktur = kern.struktur_lesen(ordner, tiefe, lambda _: None, self.fortschritt_melden, self.abbruch)
             self.nachrichten.put(("status", "Übertrage Ordnerbaum an die Website …"))
             adresse, antwort = web.veroeffentliche(server, schluessel, struktur)
+        except kern.Abgebrochen:
+            self.nachrichten.put(("abgebrochen", "Abgebrochen. Es wurde nichts veröffentlicht."))
+            return
         except (OSError, ValueError, RecursionError) as fehler:
             self.nachrichten.put(("web_fehler", str(fehler)))
             return
@@ -550,11 +653,15 @@ class Fenster(tk.Tk):
     def arbeiten(self, teile: list):
         """Läuft im Hintergrund, damit das Fenster bedienbar bleibt."""
         def melde(text: str):
-            self.nachrichten.put(("status", " ".join(text.split())))
+            text = " ".join(text.split())
+            if not text.startswith("..."):   # den Zähler zeigt fortschritt_zeigen genauer
+                self.nachrichten.put(("status", text))
 
         try:
             cfg = kern.einstellungen(teile)
-            self.nachrichten.put(("fertig", kern.erstelle(cfg, melde)))
+            self.nachrichten.put(("fertig", kern.erstelle(cfg, melde, self.fortschritt_melden, self.abbruch)))
+        except kern.Abgebrochen:
+            self.nachrichten.put(("abgebrochen", "Abgebrochen. Es wurde nichts erstellt."))
         except kern.OrganigrammFehler as fehler:
             self.nachrichten.put(("fehler", str(fehler)))
         except OSError as fehler:
@@ -568,6 +675,11 @@ class Fenster(tk.Tk):
                 art, inhalt = self.nachrichten.get_nowait()
                 if art == "status":
                     self.status.set(inhalt)
+                elif art == "fortschritt":
+                    self.fortschritt_zeigen(*inhalt)
+                elif art == "abgebrochen":
+                    self.abgebrochen(inhalt)
+                    return
                 elif art == "fertig":
                     self.fertig(inhalt)
                     return
@@ -598,6 +710,7 @@ class Fenster(tk.Tk):
         self.balken.configure(mode="determinate", value=100 if geklappt else 0)
         self.knopf_start.configure(state="normal")
         self.knopf_web.configure(state="normal")
+        self.knopf_abbrechen.grid_remove()
 
     def fertig(self, e: kern.Ergebnis):
         self.arbeit_beendet(True)
@@ -641,6 +754,8 @@ class Fenster(tk.Tk):
             TITEL, "Die Verarbeitung läuft noch. Trotzdem schließen?", parent=self,
         ):
             return
+        # Sonst würden die Lese-Threads noch wartende Ordner abarbeiten, bevor das Programm endet
+        self.abbruch.set()
         self.destroy()
 
 

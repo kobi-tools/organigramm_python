@@ -35,7 +35,7 @@ Wähle **Ordner** und **Tiefe** wie gewohnt. Öffne **Web veröffentlichen …**
 
 Die Webablage muss Veröffentlichungen unterstützen. Adresse und Schlüssel bekommst du von der Person, die sie betreibt. **Erstellen** speichert weiterhin die PDF-, HTML- und Textdateien.
 
-Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend Ordnern geht das um ein Vielfaches schneller als Ordner für Ordner. Die Statuszeile zählt die bereits gelesenen Ordner mit.
+Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend Ordnern geht das um ein Vielfaches schneller als Ordner für Ordner. Die Statuszeile zählt die bereits gelesenen Ordner mit. Ab dem zweiten Mal kennt das Programm die Ordnerzahl vom letzten Lauf und zeigt einen Fortschrittsbalken mit geschätzter Restzeit, etwa „12.500 von ca. 31.000 Ordnern · noch ca. 2 Min.“. Das gilt für **Erstellen** und **Web veröffentlichen**. Mit **Abbrechen** endet das Einlesen sofort, es wird dann nichts erstellt oder veröffentlicht.
 
 #### Ablageregeln aus anderen Quellen
 

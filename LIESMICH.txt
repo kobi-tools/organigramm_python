@@ -18,7 +18,9 @@ Im Web veröffentlichen
   Die Anwendung öffnet die Website nach erfolgreicher Übertragung.
   Die Adresse bleibt gespeichert. Mit „Schlüssel auf diesem Rechner merken“
   speichert Windows den Schlüssel für diese Adresse nach erfolgreichem Upload.
-  Die Statuszeile zählt beim Einlesen die gelesenen Ordner mit.
+  Die Statuszeile zählt beim Einlesen die gelesenen Ordner mit. Ab dem
+  zweiten Mal zeigt sie auch die geschätzte Restzeit. "Abbrechen" stoppt
+  das Einlesen, dann wird nichts erstellt oder veröffentlicht.
 
 Ablageregeln aus anderen Quellen
   Gibt es für denselben Ordneraufbau schon Regeln, z. B. auf W: statt Z:,
