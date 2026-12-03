@@ -93,6 +93,24 @@ def quellen_name(vorschlag):
     return vorschlag.get("pfad") or "Frühere Veröffentlichung (Pfad unbekannt)"
 
 
+def quellen_zeile(vorschlag):
+    """Text für die Auswahl. Passt nur ein Unterordner der Quelle oder gehört die Quelle
+    hier zu einem Unterordner, nennt die zweite Zeile den Zusammenhang."""
+    zeile = (f"{vorschlag.get('name') or quellen_name(vorschlag)}   ·   {vorschlag['quote']} % passend   ·   "
+             f"{vorschlag['fuellbar']:,} Regeln für leere Ordner".replace(",", "."))
+    return f"{zeile}\n{vorschlag['hinweis']}" if vorschlag.get("hinweis") else zeile
+
+
+def vorschau(vorschlag, pfad):
+    """Welcher Ordner welche Regel bekäme: Zeilen (Ordner, Regel) und die Zahl der Ordner,
+    die nicht mehr in die Liste passen. pfad ist der veröffentlichte Ordner. Ältere Server
+    liefern keine Vorschau."""
+    wurzel = pfad.rstrip("\\/").replace("\\", "/").rpartition("/")[2] or pfad
+    zeilen = [(eintrag["ordner"].replace("/", "\\") or f"{wurzel} (oberster Ordner)", eintrag["regel"])
+              for eintrag in vorschlag.get("vorschau") or []]
+    return zeilen, max(0, vorschlag["fuellbar"] - len(zeilen)) if zeilen else 0
+
+
 def anfrage(ziel, schluessel, methode, pfad, daten, groesse=None):
     url = urlsplit(server_adresse(ziel))
     if not schluessel or not schluessel.isascii() or any(c.isspace() for c in schluessel):

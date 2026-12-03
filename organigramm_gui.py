@@ -539,8 +539,9 @@ class Fenster(tk.Tk):
         dialog = tk.Toplevel(self)
         dialog.title("Ablageregeln übernehmen?")
         dialog.transient(self)
-        dialog.resizable(False, False)
+        dialog.resizable(True, False)   # breiter ziehen zeigt lange Ordnerpfade ganz
         dialog.grab_set()
+        dialog.columnconfigure(0, weight=1)
         rahmen = ttk.Frame(dialog, padding=18)
         rahmen.grid(sticky="nsew")
         rahmen.columnconfigure(0, weight=1)
@@ -556,15 +557,28 @@ class Fenster(tk.Tk):
         liste = ttk.Frame(rahmen)
         liste.grid(row=1, column=0, sticky="ew", pady=(10, 4))
         for i, vorschlag in enumerate(vorschlaege):
-            ttk.Radiobutton(
-                liste, variable=quelle, value=i,
-                text=f"{web.quellen_name(vorschlag)}   ·   {vorschlag['quote']} % passend   ·   "
-                     f"{vorschlag['fuellbar']} Regeln für leere Ordner",
-            ).grid(row=i, column=0, sticky="w", pady=1)
+            ttk.Radiobutton(liste, variable=quelle, value=i, text=web.quellen_zeile(vorschlag)).grid(
+                row=i, column=0, sticky="w", pady=1)
+
+        # Welcher Ordner welche Regel bekäme, damit niemand blind übernehmen muss
+        vorschau = ttk.LabelFrame(rahmen, text="Diese Ordner bekommen eine Regel", padding=(8, 4, 8, 6))
+        vorschau.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        vorschau.columnconfigure(0, weight=1)
+        tabelle = ttk.Treeview(vorschau, columns=("ordner", "regel"), show="headings", height=6, selectmode="none")
+        tabelle.heading("ordner", text="Ordner", anchor="w")
+        tabelle.heading("regel", text="Regel", anchor="w")
+        tabelle.column("ordner", width=250, anchor="w")
+        tabelle.column("regel", width=330, anchor="w")
+        rollen = ttk.Scrollbar(vorschau, orient="vertical", command=tabelle.yview)
+        tabelle.configure(yscrollcommand=rollen.set)
+        tabelle.grid(row=0, column=0, sticky="ew")
+        rollen.grid(row=0, column=1, sticky="ns")
+        weitere = ttk.Label(vorschau, style="Hinweis.TLabel")
+        weitere.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         art = tk.StringVar(master=dialog, value="kopie")
         arten = ttk.LabelFrame(rahmen, text="Wie?", padding=(10, 4, 10, 6))
-        arten.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        arten.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         for zeile, (wert, text) in enumerate((
             ("kopie", "Einmalig kopieren – füllt nur leere Ordner, danach getrennt pflegen"),
             ("verknuepfen", "Dauerhaft verknüpfen – beide zeigen immer dieselben Regeln"),
@@ -576,15 +590,15 @@ class Fenster(tk.Tk):
             rahmen, style="Hinweis.TLabel", wraplength=460, justify="left",
             text="Vorhandene Regeln werden nicht überschrieben und nichts wird gelöscht. Jede Übernahme steht "
                  "im Versionsverlauf und lässt sich in der Webansicht unter „Quellen“ rückgängig machen.",
-        ).grid(row=3, column=0, sticky="w", pady=(10, 0))
+        ).grid(row=4, column=0, sticky="w", pady=(10, 0))
 
         merken = tk.BooleanVar(master=dialog, value=False)
         merken_knopf = ttk.Checkbutton(
             rahmen, variable=merken, text="Für diesen Ordner merken und nicht mehr fragen")
-        merken_knopf.grid(row=4, column=0, sticky="w", pady=(10, 0))
+        merken_knopf.grid(row=5, column=0, sticky="w", pady=(10, 0))
 
         aktionen = ttk.Frame(rahmen)
-        aktionen.grid(row=5, column=0, sticky="e", pady=(14, 0))
+        aktionen.grid(row=6, column=0, sticky="e", pady=(14, 0))
         ok = ttk.Button(aktionen, style="Haupt.TButton")
 
         def aktualisieren(*_):
@@ -592,8 +606,15 @@ class Fenster(tk.Tk):
             # Eine Verknüpfung bleibt ohnehin bestehen, merken gilt nur für Kopie oder „nichts“
             merken_knopf.configure(state="disabled" if wahl == "verknuepfen" else "normal")
             vorschlag = vorschlaege[quelle.get()]
+            zeilen, rest = web.vorschau(vorschlag, v["pfad"])
+            tabelle.delete(*tabelle.get_children())
+            for zeile in zeilen:
+                tabelle.insert("", "end", values=zeile)
+            weitere.configure(text=f"… und {zahl(rest)} weitere Ordner")
+            for teil, zeigen in ((vorschau, zeilen), (weitere, rest)):
+                teil.grid() if zeigen else teil.grid_remove()
             ok.configure(text={
-                "kopie": f"{vorschlag['fuellbar']} Regeln übernehmen",
+                "kopie": f"{zahl(vorschlag['fuellbar'])} Regeln übernehmen",
                 "verknuepfen": "Verknüpfen",
                 "nichts": "Ohne Regeln fertig",
             }[wahl])

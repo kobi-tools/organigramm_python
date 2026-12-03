@@ -39,9 +39,9 @@ Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend
 
 #### Ablageregeln aus anderen Quellen
 
-Die Webablage speichert Regeln pro Quellordner. `W:\Ablage` und `Z:\Ablage` sind deshalb zwei Quellen, auch wenn sie gleich aufgebaut sind. Nach dem Upload prüft die Ablage, ob es in einer anderen Quelle Regeln für Ordner mit demselben relativen Pfad gibt. Was dann passiert, legst du im Dialog **Web veröffentlichen** fest:
+Die Webablage speichert Regeln pro Quellordner. `W:\Ablage` und `Z:\Ablage` sind deshalb zwei Quellen, auch wenn sie gleich aufgebaut sind. Nach dem Upload prüft die Ablage, ob es in einer anderen Quelle Regeln für Ordner mit demselben relativen Pfad gibt. Sie erkennt auch einzeln veröffentlichte Unterordner: Hast du unter `Z:\Ablage` Regeln für `Verträge` eingetragen und veröffentlichst später nur `Z:\Ablage\Verträge`, bietet sie genau diese Regeln an. Das gilt in beide Richtungen und über Laufwerke hinweg. Was dann passiert, legst du im Dialog **Web veröffentlichen** fest:
 
-- **Immer fragen**: Ein Dialog zeigt die passenden Quellen mit dem Anteil passender Regeln. Du kannst **einmalig kopieren**, **dauerhaft verknüpfen** oder nichts übernehmen.
+- **Immer fragen**: Ein Dialog zeigt die passenden Quellen mit dem Anteil passender Regeln. Eine Liste darunter nennt, welcher Ordner welche Regel bekäme. Du kannst **einmalig kopieren**, **dauerhaft verknüpfen** oder nichts übernehmen.
 - **Automatisch übernehmen, wenn eindeutig**: Kopiert ohne Rückfrage, wenn eine Quelle zu mindestens 95 % passt und keine andere zu 50 % oder mehr. Sonst fragt das Programm.
 - **Nicht anbieten**: Es kommt keine Frage.
 
