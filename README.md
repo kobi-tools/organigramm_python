@@ -35,6 +35,18 @@ Wähle **Ordner** und **Tiefe** wie gewohnt. Öffne **Web veröffentlichen …**
 
 Die Webablage muss Veröffentlichungen unterstützen. Adresse und Schlüssel bekommst du von der Person, die sie betreibt. **Erstellen** speichert weiterhin die PDF-, HTML- und Textdateien.
 
+Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend Ordnern geht das um ein Vielfaches schneller als Ordner für Ordner. Die Statuszeile zählt die bereits gelesenen Ordner mit. Ab dem zweiten Mal kennt das Programm die Ordnerzahl vom letzten Lauf und zeigt einen Fortschrittsbalken mit geschätzter Restzeit, etwa „12.500 von ca. 31.000 Ordnern · noch ca. 2 Min.“. Das gilt für **Erstellen** und **Web veröffentlichen**. Mit **Abbrechen** endet das Einlesen sofort, es wird dann nichts erstellt oder veröffentlicht.
+
+#### Ablageregeln aus anderen Quellen
+
+Die Webablage speichert Regeln pro Quellordner. `W:\Ablage` und `Z:\Ablage` sind deshalb zwei Quellen, auch wenn sie gleich aufgebaut sind. Nach dem Upload prüft die Ablage, ob es in einer anderen Quelle Regeln für Ordner mit demselben relativen Pfad gibt. Sie erkennt auch einzeln veröffentlichte Unterordner: Hast du unter `Z:\Ablage` Regeln für `Verträge` eingetragen und veröffentlichst später nur `Z:\Ablage\Verträge`, bietet sie genau diese Regeln an. Das gilt in beide Richtungen und über Laufwerke hinweg. Was dann passiert, legst du im Dialog **Web veröffentlichen** fest:
+
+- **Immer fragen**: Ein Dialog zeigt die passenden Quellen mit dem Anteil passender Regeln. Eine Liste darunter nennt, welcher Ordner welche Regel bekäme. Du kannst **einmalig kopieren**, **dauerhaft verknüpfen** oder nichts übernehmen.
+- **Automatisch übernehmen, wenn eindeutig**: Kopiert ohne Rückfrage, wenn eine Quelle zu mindestens 95 % passt und keine andere zu 50 % oder mehr. Sonst fragt das Programm.
+- **Nicht anbieten**: Es kommt keine Frage.
+
+Eine Kopie füllt nur Ordner ohne Regel. Vorhandene Regeln werden nicht überschrieben, und nichts wird gelöscht. Jede Übernahme steht im Versionsverlauf der Webansicht und lässt sich dort unter **Quellen** rückgängig machen. Mit **Für diesen Ordner merken und nicht mehr fragen** gilt deine Antwort beim nächsten Upload desselben Ordners. Kommen in der gemerkten Quelle neue Regeln für leere Ordner hinzu, übernimmt das Programm sie dann ohne Rückfrage. **Gemerkte Antworten vergessen** setzt das zurück.
+
 ## Aus dem Quelltext starten
 
 Es werden keine Zusatzpakete gebraucht. Entwickelt und getestet mit Python 3.14.
@@ -47,11 +59,17 @@ py ordner_organigramm_v2.py -h
 
 ## Windows-Installer bauen und veröffentlichen
 
+Der Workflow **Windows-Installer bauen** läuft unter [Actions](https://github.com/kobi-tools/organigramm_python/actions/workflows/windows-release.yml) über **Run workflow**. Er baut das Programm und den Installer, installiert ihn testweise, prüft einen HTML-Export und deinstalliert wieder.
+
+- **Testbau**: Wähle unter **Use workflow from** den Branch und lass das Feld **tag** leer. Der Installer liegt nach dem Lauf unten auf der Seite des Laufs unter **Artifacts**. Er heißt zum Beispiel `Ordner-Organigramm-1.3.0-Test-regeluebernahme-3af4990-Setup.exe` und bleibt 14 Tage abrufbar. Es entsteht kein Release.
+- **Release**: Erhöhe zuerst die Version in `version_info.txt` und bringe die Änderung nach `main`. Starte den Workflow auf `main` und trage die Version als Tag ein, zum Beispiel `v1.3.0`. Fehlt der Tag, legt der Workflow ihn an, sofern `version_info.txt` dieselbe Version enthält. Danach hängt er den Installer an das neue Release.
+
+Ein mit `git push origin v1.3.0` hochgeladener Tag startet das Release weiterhin auch ohne Klick.
+
+Lokal geht es ohne GitHub so:
+
 1. Mit Python 3.14 für Windows x64 im Repository `bauen.bat` ausführen. PyInstaller erzeugt den Programmordner `dist\Ordner-Organigramm`.
 2. In [Inno Setup 6.6 oder neuer](https://jrsoftware.org/inno-setup/downloads) die Datei `installer\Ordner-Organigramm.iss` öffnen und **Build → Compile** wählen. Das Setup landet in `dist\` und übernimmt die Versionsnummer aus dem Programm.
-3. Für eine neue GitHub-Version die Versionsangaben in `version_info.txt` aktualisieren und den Commit pushen. Einen passenden Tag wie `v1.2.2` anlegen und mit `git push origin v1.2.2` hochladen. Der [Release-Workflow](https://github.com/kobi-tools/organigramm_python/actions) baut und testet den Installer und hängt ihn an das neue Release.
-
-Für einen bereits vorhandenen Tag kannst du den Workflow **Windows-Installer veröffentlichen** unter **Actions → Run workflow** manuell starten.
 
 ## Lizenz
 

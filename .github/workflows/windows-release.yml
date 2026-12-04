@@ -1,4 +1,11 @@
-name: Windows-Installer veröffentlichen
+name: Windows-Installer bauen
+
+# Manuell unter Actions → „Windows-Installer bauen“ → Run workflow:
+# - Feld „tag“ leer: Testbau des gewählten Branches, der Installer liegt danach als
+#   Download unter „Artifacts“ im Lauf. Es entsteht kein Release.
+# - Feld „tag“ z. B. v1.3.0: Release. Fehlt der Tag, wird er auf dem Standard-Branch
+#   angelegt, sofern version_info.txt dieselbe Version enthält.
+# Ein hochgeladener Tag vX.Y.Z startet das Release weiterhin auch ohne Klick.
 
 on:
   push:
@@ -6,31 +13,62 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Vorhandener Release-Tag, z. B. v1.2.0"
-        required: true
+        description: "Leer = Testbau zum Herunterladen. vX.Y.Z = Release (Tag wird bei Bedarf angelegt)."
+        required: false
+        default: ""
         type: string
 
 permissions:
   contents: write
 
 jobs:
-  release:
+  installer:
     runs-on: windows-2025
     timeout-minutes: 20
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
-      - name: Versions-Tag prüfen
+      - name: Art des Laufs bestimmen
         shell: pwsh
+        env:
+          EINGABE: ${{ inputs.tag }}
         run: |
-          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
-            throw 'Der Tag muss das Format vX.Y.Z haben.'
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push') { $env:GITHUB_REF_NAME } else { "$env:EINGABE".Trim() }
+          if ($tag) {
+            if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Der Tag muss das Format vX.Y.Z haben.' }
+            "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+            "Release $tag" >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "Testbau von $env:GITHUB_REF_NAME ($($env:GITHUB_SHA.Substring(0, 7))), kein Release" >> $env:GITHUB_STEP_SUMMARY
           }
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release-Tag anlegen, falls er fehlt
+        if: env.RELEASE_TAG != '' && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDARD_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" --silent 2>$null
+          if ($LASTEXITCODE -eq 0) { "Tag $env:RELEASE_TAG gibt es schon."; exit 0 }
+          if ($env:GITHUB_REF_NAME -ne $env:STANDARD_BRANCH) {
+            throw "Neue Release-Tags nur von $env:STANDARD_BRANCH. Für einen Testbau das Feld tag leer lassen."
+          }
+          $text = Get-Content version_info.txt -Raw
+          if ($text -notmatch 'filevers=\((\d+),\s*(\d+),\s*(\d+)') { throw 'version_info.txt ohne filevers.' }
+          $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+          if ("v$version" -ne $env:RELEASE_TAG) {
+            throw "version_info.txt enthält $version, passt nicht zu $env:RELEASE_TAG. Zuerst version_info.txt anpassen."
+          }
+          gh api "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$env:RELEASE_TAG" -f "sha=$env:GITHUB_SHA" --silent
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "Tag $env:RELEASE_TAG auf $env:GITHUB_SHA angelegt." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.RELEASE_TAG != ''
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
           architecture: x64
@@ -43,11 +81,19 @@ jobs:
       - name: Installer bauen
         shell: pwsh
         run: |
-          $version = $env:RELEASE_TAG.TrimStart('v')
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           & $compiler .\installer\Ordner-Organigramm.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $setup = Get-Item "dist\Ordner-Organigramm-$version-Setup.exe"
+          if ($env:RELEASE_TAG) {
+            $setup = Get-Item "dist\Ordner-Organigramm-$($env:RELEASE_TAG.TrimStart('v'))-Setup.exe"
+          } else {
+            $setup = Get-ChildItem dist -Filter 'Ordner-Organigramm-*-Setup.exe' | Select-Object -First 1
+            if (!$setup) { throw 'Kein Setup gebaut.' }
+            # Damit der Testbau nicht mit einem echten Release verwechselt wird
+            $zweig = $env:GITHUB_REF_NAME -replace '[^A-Za-z0-9._-]', '-'
+            $name = $setup.Name -replace '-Setup\.exe$', "-Test-$zweig-$($env:GITHUB_SHA.Substring(0, 7))-Setup.exe"
+            $setup = Rename-Item $setup.FullName $name -PassThru
+          }
           "SETUP_DATEI=$($setup.FullName)" >> $env:GITHUB_ENV
       - name: Installation und Deinstallation testen
         shell: pwsh
@@ -65,7 +111,17 @@ jobs:
           $uninstall = Join-Path $installPath 'unins000.exe'
           $result = Start-Process $uninstall -Wait -PassThru -WindowStyle Hidden -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
           if ($result.ExitCode -or (Test-Path $app) -or (Test-Path $key)) { throw 'Deinstallation fehlgeschlagen.' }
+      - name: Testbau zum Herunterladen bereitstellen
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.SETUP_DATEI }}
+          # Die Setup-Datei direkt herunterladen, ohne ZIP drumherum
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
       - name: GitHub-Release veröffentlichen
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
