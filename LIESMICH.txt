@@ -2,7 +2,8 @@ Ordner-Organigramm
 ==================
 
 Erstellt aus einem Ordner eine übersichtliche Übersicht zum Verschicken:
-als PDF, als HTML-Datei und als Text. Gezeigt werden nur Ordner, keine Dateien.
+als PDF, als HTML-Datei und als Text. Dazu kommt eine Tabelle für Excel
+und für Word. Gezeigt werden nur Ordner, keine Dateien.
 
 So geht es
   1. Ordner-Organigramm im Startmenü öffnen.
@@ -11,6 +12,17 @@ So geht es
 
 Die Ergebnisse landen auf dem Desktop, außer es wird etwas anderes gewählt.
 Der dargestellte Ordner wird nur gelesen und nicht verändert.
+
+Tabelle für Excel und Word
+  "Erstellen" speichert die Ordner auch als Tabelle, einmal für Excel und
+  einmal für Word. Das Feld "Tiefe" bestimmt, wie viele Ebenen sie zeigt:
+  Mit 1 Ebene ist es eine Liste der Hauptordner, ab 2 Ebenen bekommt jede
+  Ebene eine Spalte. Die Tabelle listet jeden Ordner auf, gekürzt wird
+  dort nichts.
+  Die Word-Datei ist zum Austeilen gedacht. In der Excel-Datei lässt sich
+  filtern, sortieren und ergänzen.
+  Wer keine Tabelle braucht, nimmt die Haken bei "Excel" und "Word" heraus.
+  "Ergebnis öffnen" zeigt nach dem Erstellen alle Dateien zur Auswahl.
 
 Im Web veröffentlichen
   Ordner und Tiefe wählen, dann auf "Web veröffentlichen …" klicken.

@@ -1,6 +1,6 @@
 # Ordner-Organigramm
 
-Macht aus einer Ordnerstruktur eine Übersicht zum Verschicken: als PDF, als HTML-Datei und als Text. Gezeigt werden nur Ordner, keine Dateien. Der dargestellte Ordner wird nur gelesen und nicht verändert.
+Macht aus einer Ordnerstruktur eine Übersicht zum Verschicken: als PDF, als HTML-Datei und als Text. Dazu entsteht eine Tabelle für Excel und für Word, zum Austeilen oder Weiterbearbeiten. Gezeigt werden nur Ordner, keine Dateien. Der dargestellte Ordner wird nur gelesen und nicht verändert.
 
 Damit auch große Strukturen lesbar bleiben:
 
@@ -29,11 +29,20 @@ Organigramm.exe --ohne-fenster "D:\Ordner" --ausgabe "D:\Zielordner" --tiefe 4
 
 Exit-Code: `0` = alles erstellt, `1` = Ordner oder Ziel nicht nutzbar, `2` = falsche Option, `3` = ohne PDF.
 
+### Tabelle für Excel und Word
+
+Neben dem Organigramm speichert **Erstellen** die Ordner als Tabelle: eine `.xlsx` für Excel und eine `.docx` für Word. Wie tief die Tabelle geht, bestimmt das Feld **Tiefe**. Mit einer Ebene ist es eine einfache Liste der Hauptordner, ab zwei Ebenen bekommt jede Ebene eine eigene Spalte. Anders als das PDF kürzt die Tabelle nichts und fasst nichts zusammen, sie listet jeden Ordner bis zur gewählten Tiefe auf.
+
+- **Word** ist zum Austeilen gedacht. Ein Ordner mit mehreren Unterordnern steht einmal in einer verbundenen Zelle, die Kopfzeile wiederholt sich auf jeder Seite, und kleine Gruppen von Unterordnern bleiben auf einer Seite zusammen.
+- **Excel** sieht gedruckt genauso aus, enthält aber in jeder Zeile den ganzen Pfad. Wiederholte Namen sind nur ausgeblendet. So funktionieren Filtern und Sortieren, und eigene Spalten lassen sich ergänzen.
+
+Schmale Tabellen stehen im Hochformat, breite im Querformat. Die Haken **Excel** und **Word** im Fenster schalten die Tabellen einzeln ab, auf der Kommandozeile `--kein-excel` und `--kein-word`. Nach dem Erstellen öffnet **Ergebnis öffnen** jede der erstellten Dateien.
+
 ### Ordnerstruktur im Web veröffentlichen
 
 Wähle **Ordner** und **Tiefe** wie gewohnt. Öffne **Web veröffentlichen …** und gib die HTTPS-Adresse der Ablage und den Veröffentlichungsschlüssel ein. Die Adresse kann einen Port und einen Pfad wie `/ablage/` enthalten. Nach erfolgreichem Upload öffnet sich die Website. Das Programm merkt sich die Adresse. Mit **Schlüssel auf diesem Rechner merken** speichert es auch den Schlüssel pro Serveradresse in der Windows-Anmeldeinformationsverwaltung. Entferne den Haken und veröffentliche einmal erfolgreich, um den gespeicherten Schlüssel für diese Adresse zu löschen.
 
-Die Webablage muss Veröffentlichungen unterstützen. Adresse und Schlüssel bekommst du von der Person, die sie betreibt. **Erstellen** speichert weiterhin die PDF-, HTML- und Textdateien.
+Die Webablage muss Veröffentlichungen unterstützen. Adresse und Schlüssel bekommst du von der Person, die sie betreibt. **Erstellen** speichert weiterhin die Dateien auf dem Rechner.
 
 Das Programm liest 16 Ordner gleichzeitig. Auf Netzlaufwerken mit vielen tausend Ordnern geht das um ein Vielfaches schneller als Ordner für Ordner. Die Statuszeile zählt die bereits gelesenen Ordner mit. Ab dem zweiten Mal kennt das Programm die Ordnerzahl vom letzten Lauf und zeigt einen Fortschrittsbalken mit geschätzter Restzeit, etwa „12.500 von ca. 31.000 Ordnern · noch ca. 2 Min.“. Das gilt für **Erstellen** und **Web veröffentlichen**. Mit **Abbrechen** endet das Einlesen sofort, es wird dann nichts erstellt oder veröffentlicht.
 
@@ -59,7 +68,7 @@ py ordner_organigramm_v2.py -h
 
 ## Windows-Installer bauen und veröffentlichen
 
-Der Workflow **Windows-Installer bauen** läuft unter [Actions](https://github.com/kobi-tools/organigramm_python/actions/workflows/windows-release.yml) über **Run workflow**. Er baut das Programm und den Installer, installiert ihn testweise, prüft einen HTML-Export und deinstalliert wieder.
+Der Workflow **Windows-Installer bauen** läuft unter [Actions](https://github.com/kobi-tools/organigramm_python/actions/workflows/windows-release.yml) über **Run workflow**. Er baut das Programm und den Installer, installiert ihn testweise, prüft einen Export mit HTML, Excel und Word und deinstalliert wieder.
 
 - **Testbau**: Wähle unter **Use workflow from** den Branch und lass das Feld **tag** leer. Der Installer liegt nach dem Lauf unten auf der Seite des Laufs unter **Artifacts**. Er heißt zum Beispiel `Ordner-Organigramm-1.3.0-Test-regeluebernahme-3af4990-Setup.exe` und bleibt 14 Tage abrufbar. Es entsteht kein Release.
 - **Release**: Erhöhe zuerst die Version in `version_info.txt` und bringe die Änderung nach `main`. Starte den Workflow auf `main` und trage die Version als Tag ein, zum Beispiel `v1.3.0`. Fehlt der Tag, legt der Workflow ihn an, sofern `version_info.txt` dieselbe Version enthält. Danach hängt er den Installer an das neue Release.

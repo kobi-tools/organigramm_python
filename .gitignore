@@ -9,5 +9,7 @@ __pycache__/
 *.pdf
 *.html
 *.txt
+*.xlsx
+*.docx
 !LIESMICH.txt
 !version_info.txt

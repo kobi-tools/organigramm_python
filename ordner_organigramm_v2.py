@@ -19,6 +19,8 @@ Ergebnis (landet im selben Ordner wie dieses Skript):
   PDF   zum Anhängen an eine Mail oder zum Ausdrucken
   HTML  öffnet in jedem Browser, gleiche Ansicht wie das PDF
   TXT   einfacher Textbaum, z. B. direkt in den Mailtext kopieren
+  XLSX  Tabelle für Excel: alle Ordner bis zur gewählten Tiefe, ungekürzt
+  DOCX  dieselbe Tabelle für Word, zum Austeilen oder Weiterbearbeiten
 
 Voraussetzungen
   Python 3.8 oder neuer, keine Zusatzpakete nötig.
@@ -30,6 +32,7 @@ Starten
       py ordner_organigramm_v2.py "D:\Ordner"
       py ordner_organigramm_v2.py "D:\Ordner" --tiefe 2
       py ordner_organigramm_v2.py "D:\Ordner" --max 0   (nichts kürzen, alles auflisten)
+      py ordner_organigramm_v2.py "D:\Ordner" --kein-word   (ohne Word-Tabelle, --kein-excel ebenso)
       py ordner_organigramm_v2.py -h                    (zeigt alle Optionen)
 """
 
@@ -42,6 +45,7 @@ import datetime as dt
 import fnmatch
 import hashlib
 import html
+import io
 import math
 import os
 import queue
@@ -54,6 +58,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +112,11 @@ AUSGABE_ORDNER = ""
 # PDF erzeugen und am Ende automatisch öffnen? (True / False)
 PDF_ERSTELLEN = True
 PDF_OEFFNEN = True
+
+# Zusätzlich eine Tabelle für Excel und für Word erzeugen? (True / False)
+# Die Tabelle listet alle Ordner bis MAX_TIEFE auf. Gekürzt wird dort nichts.
+EXCEL_ERSTELLEN = True
+WORD_ERSTELLEN = True
 
 # Ordner mit diesen Namen werden übersprungen (Groß-/Kleinschreibung egal, * und ? erlaubt).
 IGNORIEREN = [
@@ -1001,6 +1011,501 @@ def muster_in_baum(baum: Ordner) -> set:
 
 
 # ----------------------------------------------------------------------------
+# Tabelle für Excel und Word
+# ----------------------------------------------------------------------------
+# .xlsx und .docx sind ZIP-Archive mit XML darin. Sie entstehen hier direkt,
+# damit das Skript weiter ohne Zusatzpakete auskommt.
+
+TAB_SCHRIFT = "Segoe UI"
+TAB_TEXT = "1C2632"       # Schrift und Kopfzeile, wie im PDF
+TAB_GRAU = "5B6B7C"       # Angaben unter der Überschrift
+TAB_BLASS = "7A8693"      # Pfad, Hinweis und Fußzeile
+TAB_LINIE = "D8DEE5"      # Linie zwischen zwei Ordnern
+TAB_GRUPPE = "9FABB7"     # Linie über jedem Hauptordner
+TAB_FLAECHE = "F3F5F7"    # Hintergrund der Hauptordner
+
+XML_KOPF = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+NS_PAKET = "http://schemas.openxmlformats.org/package/2006"
+NS_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+NS_EXCEL = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+NS_WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+TYP_OFFICE = "application/vnd.openxmlformats-officedocument"
+TYP_ANGABEN = "application/vnd.openxmlformats-package.core-properties+xml"
+
+# Nummern der Zellformate, wie xlsx_stile() sie anlegt. Bei Hauptordner und Zelle
+# kommt die Linie dazu: +0 keine, +1 zwischen Ordnern, +2 über einem Hauptordner.
+X_TITEL, X_KOPF, X_HINWEIS, X_HAUPTORDNER, X_ZELLE, X_ENDE = 1, 5, 6, 7, 10, 13
+X_ANGABE = {"unter": (2, 17), "meta": (3, 15), "pfad": (4, 14)}     # Format und Zeilenhöhe
+W_ANGABE = {"unter": "Untertitel", "meta": "Angaben", "pfad": "Pfad"}
+
+# So viele Spalteneinheiten von Excel passen bei 10 Punkt auf eine A4-Seite
+SEITE_HOCH, SEITE_QUER = 88, 132
+ZELLEN_RAND = 2.5        # Abstand zwischen Text und Zellrand, links und rechts zusammen
+# In Word bleiben so kleine Gruppen von Unterordnern auf einer Seite zusammen
+ZUSAMMENHALTEN = 10
+
+
+@dataclass
+class Tabelle:
+    titel: str
+    angaben: list      # Zeilen unter der Überschrift als (Art, Text): "unter", "meta" oder "pfad"
+    spalten: list      # Überschriften der Spalten
+    zeilen: list       # je Zeile ein Pfad ab dem Hauptordner, als Tupel
+    hinweis: str
+    fuss: str          # steht auf jeder Seite unten links
+
+
+def tabellen_zeilen(baum: Ordner) -> list:
+    """Eine Zeile je Ordner ohne Unterordner: sein Pfad ab dem Hauptordner. Muss vor
+    kuerzen() laufen, denn die Tabelle listet auch die dort ausgeblendeten Ordner auf."""
+    zeilen = []
+
+    def lauf(k: Ordner, pfad: tuple):
+        zusatz = k.fehler or ("Verknüpfung" if k.verknuepfung else "")
+        pfad += (f"{k.name} ({zusatz})" if zusatz else k.name,)
+        if not k.kinder:
+            zeilen.append(pfad)
+        for c in k.kinder:
+            lauf(c, pfad)
+
+    for haupt in baum.kinder:
+        lauf(haupt, ())
+    return zeilen
+
+
+def baue_tabelle(zeilen: list, baum: Ordner, wurzelpfad: str, titel: str, cfg, heute: dt.date, gesamt: int) -> Tabelle:
+    spalten = max(map(len, zeilen), default=1)
+    anzahl = f"{len(baum.kinder)} Hauptordner"
+    if gesamt > len(baum.kinder):
+        anzahl += f" · {gesamt} Ordner " + (f"bis Ebene {cfg.tiefe}" if cfg.tiefe else "gesamt")
+    angaben = [("unter", cfg.untertitel)] if cfg.untertitel else []
+    angaben.append(("meta", f"Stand {heute:%d.%m.%Y} · {anzahl}"))
+    if cfg.pfad_anzeigen:
+        angaben.append(("pfad", wurzelpfad))
+    namen = ["Hauptordner", "Unterordner"] + [f"Ebene {i}" for i in range(3, spalten + 1)]
+    return Tabelle(
+        titel=titel,
+        angaben=angaben,
+        spalten=["Ordner"] if spalten == 1 else namen,
+        zeilen=zeilen or [("(keine Unterordner)",)],
+        hinweis=hinweise(baum, cfg, als_html=False)[0],
+        fuss=f"{titel} · Stand {heute:%d.%m.%Y}",
+    )
+
+
+def neue_zellen(zeilen: list, spalten: int) -> list:
+    """Je Zeile und Spalte: Beginnt hier ein neuer Ordner? Sonst gehört die Zelle noch
+    zum Ordner darüber und bleibt leer."""
+    neu, davor = [], None
+    for z in zeilen:
+        neu.append([davor is None or davor[:j + 1] != z[:j + 1] for j in range(spalten)])
+        davor = z
+    return neu
+
+
+def text_breite(text: str, fett: bool = False) -> float:
+    """Schätzt, wie breit ein Text in Segoe UI wird. Einheit ist die Spaltenbreite von
+    Excel, also etwa eine Ziffer. Mit Excel abgeglichen und eher etwas zu großzügig."""
+    breite = 0.0
+    for zeichen in text:
+        if zeichen in "iljI.,:;|!' ":
+            breite += 0.5
+        elif zeichen in "ftr()[]-/":
+            breite += 0.65
+        elif zeichen in "MW@%":
+            breite += 1.75
+        elif zeichen in "mw&" or zeichen.isupper():
+            breite += 1.25
+        else:
+            breite += 0.95
+    return breite * (1.12 if fett else 1.0) + ZELLEN_RAND
+
+
+def tabellen_layout(t: Tabelle):
+    """Teilt die Seitenbreite auf die Spalten auf. Liefert (Querformat?, Breiten in
+    Excel-Einheiten). Jede Spalte bekommt Platz für ihren längsten Namen. Einzelne
+    Ausreißer zählen nicht mit, sie brechen in der Zelle um."""
+    n = len(t.spalten)
+    wunsch = []
+    for j, kopf in enumerate(t.spalten):
+        fett = j == 0 and n > 1
+        breiten = sorted(text_breite(text, fett) for text in {z[j] for z in t.zeilen if j < len(z)})
+        breite = 0
+        if breiten:
+            ueblich = breiten[int(0.9 * (len(breiten) - 1))]
+            breite = min(breiten[-1], max(1.2 * ueblich, 34))
+        wunsch.append(min(max(breite, text_breite(kopf, True), 12), 60))
+    quer = sum(wunsch) > 1.03 * SEITE_HOCH
+    seite = SEITE_QUER if quer else SEITE_HOCH
+    return quer, [round(breite * seite / sum(wunsch), 1) for breite in wunsch]
+
+
+def xml_text(text) -> str:
+    """Maskiert Text für XML und lässt Zeichen weg, die dort nicht erlaubt sind."""
+    return html.escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]", "", str(text)), quote=True)
+
+
+def office_datei(hauptteil: str, teile: dict, titel: str) -> bytes:
+    """Packt {Name im Archiv: (Inhaltstyp, XML)} zu einer Office-Datei. hauptteil ist das Dokument selbst."""
+    angaben = (
+        f'<cp:coreProperties xmlns:cp="{NS_PAKET}/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        f"<dc:title>{xml_text(titel)}</dc:title><dc:creator>Ordner-Organigramm</dc:creator>"
+        f'<dcterms:created xsi:type="dcterms:W3CDTF">{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ}'
+        "</dcterms:created></cp:coreProperties>"
+    )
+    teile = {**teile, "docProps/core.xml": (TYP_ANGABEN, angaben)}
+    typen = (
+        f'<Types xmlns="{NS_PAKET}/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        + "".join(f'<Override PartName="/{name}" ContentType="{typ}"/>' for name, (typ, _) in teile.items() if typ)
+        + "</Types>"
+    )
+    start = beziehungen([
+        (f"{NS_OFFICE}/officeDocument", hauptteil),
+        (f"{NS_PAKET}/relationships/metadata/core-properties", "docProps/core.xml"),
+    ])
+    puffer = io.BytesIO()
+    with zipfile.ZipFile(puffer, "w", zipfile.ZIP_DEFLATED) as archiv:
+        inhalte = {"[Content_Types].xml": typen, "_rels/.rels": start}
+        inhalte.update((name, inhalt) for name, (_, inhalt) in teile.items())
+        for name, inhalt in inhalte.items():
+            # "replace": Ordnernamen mit kaputten Unicode-Zeichen sollen den Export nicht abbrechen
+            archiv.writestr(name, (XML_KOPF + inhalt).encode("utf-8", "replace"))
+    return puffer.getvalue()
+
+
+def beziehungen(ziele: list) -> str:
+    """Verweise auf andere Teile der Datei. Der erste heißt rId1, der zweite rId2 ..."""
+    return (
+        f'<Relationships xmlns="{NS_PAKET}/relationships">'
+        + "".join(f'<Relationship Id="rId{i}" Type="{typ}" Target="{ziel}"/>' for i, (typ, ziel) in enumerate(ziele, 1))
+        + "</Relationships>"
+    )
+
+
+def spalte_xlsx(i: int) -> str:
+    """0 -> A, 25 -> Z, 26 -> AA"""
+    name, i = "", i + 1
+    while i:
+        i, rest = divmod(i - 1, 26)
+        name = chr(65 + rest) + name
+    return name
+
+
+def xlsx_stile() -> str:
+    def schrift(groesse, farbe=TAB_TEXT, fett=False, name=TAB_SCHRIFT):
+        return (f'<font>{"<b/>" if fett else ""}<sz val="{groesse}"/><color rgb="FF{farbe}"/>'
+                f'<name val="{name}"/><family val="{3 if name == "Consolas" else 2}"/></font>')
+
+    def flaeche(farbe):
+        return (f'<fill><patternFill patternType="solid"><fgColor rgb="FF{farbe}"/>'
+                '<bgColor indexed="64"/></patternFill></fill>')
+
+    def linie_oben(farbe):
+        return f'<border><left/><right/><top style="thin"><color rgb="FF{farbe}"/></top><bottom/><diagonal/></border>'
+
+    schriften = [
+        schrift(10), schrift(16, fett=True), schrift(10, TAB_GRAU), schrift(9, TAB_GRAU),
+        schrift(8, TAB_BLASS, name="Consolas"), schrift(10, "FFFFFF", True), schrift(10, fett=True),
+        schrift(8, TAB_BLASS),
+    ]
+    flaechen = [
+        '<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>',
+        flaeche(TAB_TEXT), flaeche(TAB_FLAECHE),
+    ]
+    linien = ["<border><left/><right/><top/><bottom/><diagonal/></border>", linie_oben(TAB_LINIE), linie_oben(TAB_GRUPPE)]
+    mitte = '<alignment vertical="center"/>'
+    kopf = '<alignment horizontal="left" vertical="center" indent="1"/>'
+    zelle = '<alignment horizontal="left" vertical="center" wrapText="1" indent="1"/>'
+    # (Schrift, Fläche, Linie, Ausrichtung) in der Reihenfolge der X_-Nummern
+    formate = [(0, 0, 0, ""), (1, 0, 0, mitte), (2, 0, 0, mitte), (3, 0, 0, mitte), (4, 0, 0, mitte),
+               (5, 2, 0, kopf), (7, 0, 0, mitte)]
+    formate += [(6, 3, linie, zelle) for linie in range(3)] + [(0, 0, linie, zelle) for linie in range(3)]
+    formate.append((0, 0, 2, ""))
+    xfs = "".join(
+        f'<xf numFmtId="0" fontId="{s}" fillId="{f}" borderId="{l}" xfId="0" applyFont="1" applyFill="1" '
+        f'applyBorder="1" applyAlignment="1">{a}</xf>'
+        for s, f, l, a in formate
+    )
+    return (
+        f'<styleSheet xmlns="{NS_EXCEL}">'
+        f'<fonts count="{len(schriften)}">{"".join(schriften)}</fonts>'
+        f'<fills count="{len(flaechen)}">{"".join(flaechen)}</fills>'
+        f'<borders count="{len(linien)}">{"".join(linien)}</borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        f'<cellXfs count="{len(formate)}">{xfs}</cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Standard" xfId="0" builtinId="0"/></cellStyles>'
+        # Format 0 der bedingten Formatierung: Zellinhalt nicht anzeigen
+        '<dxfs count="1"><dxf><numFmt numFmtId="164" formatCode=";;;"/></dxf></dxfs>'
+        "</styleSheet>"
+    )
+
+
+def xlsx_daten(t: Tabelle) -> bytes:
+    """Die Tabelle als Excel-Datei. Jede Zeile enthält den ganzen Pfad, damit Filtern und
+    Sortieren funktionieren. Wiederholte Namen blendet eine bedingte Formatierung aus."""
+    n = len(t.spalten)
+    # Zusammen sind die Spalten so breit wie die Seite, dann druckt Excel in voller Größe
+    quer, breiten = tabellen_layout(t)
+    rechts = spalte_xlsx(n - 1)
+    blatt = "Ordnerstruktur"
+
+    def zelle(spalte, zeile, stil, text=""):
+        ort = f'r="{spalte_xlsx(spalte)}{zeile}" s="{stil}"'
+        if not text:
+            return f"<c {ort}/>"
+        return f'<c {ort} t="inlineStr"><is><t xml:space="preserve">{xml_text(text)}</t></is></c>'
+
+    def reihe(zeile, zellen, hoehe=0):
+        mass = f' ht="{hoehe}" customHeight="1"' if hoehe else ""
+        return f'<row r="{zeile}"{mass}>{"".join(zellen)}</row>'
+
+    reihen = [reihe(1, [zelle(0, 1, X_TITEL, t.titel)], 27)]
+    for art, text in t.angaben:
+        zeile = len(reihen) + 1
+        stil, hoehe = X_ANGABE[art]
+        reihen.append(reihe(zeile, [zelle(0, zeile, stil, text)], hoehe))
+    reihen.append(reihe(len(reihen) + 1, [], 8))
+    kopf = len(reihen) + 1
+    reihen.append(reihe(kopf, [zelle(j, kopf, X_KOPF, name) for j, name in enumerate(t.spalten)], 24))
+
+    for z, neu in zip(t.zeilen, neue_zellen(t.zeilen, n)):
+        zeile = len(reihen) + 1
+        zellen, einzeilig = [], True
+        for j in range(n):
+            haupt = j == 0 and n > 1
+            text = z[j] if j < len(z) else ""
+            linie = 2 if neu[0] and n > 1 else 1 if neu[j] else 0
+            zellen.append(zelle(j, zeile, (X_HAUPTORDNER if haupt else X_ZELLE) + linie, text))
+            if neu[j] and text_breite(text, haupt) > breiten[j]:
+                einzeilig = False
+        # Feste Höhe für etwas Luft. Bricht ein langer Name um, bestimmt Excel die Höhe selbst.
+        reihen.append(reihe(zeile, zellen, 19.5 if einzeilig else 0))
+    letzte = len(reihen)
+    reihen.append(reihe(letzte + 1, [zelle(j, letzte + 1, X_ENDE) for j in range(n)], 8))
+    reihen.append(reihe(letzte + 2, [zelle(0, letzte + 2, X_HINWEIS, t.hinweis)], 15))
+
+    verbergen = ""
+    for j in range(n - 1):
+        gleich = [f"${spalte_xlsx(i)}{kopf + 1}=${spalte_xlsx(i)}{kopf}" for i in range(j + 1)]
+        formel = gleich[0] if j == 0 else f"AND({','.join(gleich)})"
+        verbergen += (
+            f'<conditionalFormatting sqref="{spalte_xlsx(j)}{kopf + 1}:{spalte_xlsx(j)}{letzte}">'
+            f'<cfRule type="expression" dxfId="0" priority="{j + 1}"><formula>{formel}</formula></cfRule>'
+            "</conditionalFormatting>"
+        )
+
+    # In Kopf- und Fußzeilen leitet & einen Code ein: &L links, &R rechts, &8 Größe, &K Farbe
+    stil = f"&amp;8&amp;K{TAB_BLASS}"
+    fuss = f"&amp;L{stil}{xml_text(t.fuss[:120].replace('&', '&&'))}&amp;R{stil}Seite &amp;P von &amp;N"
+    spalten = "".join(
+        f'<col min="{j}" max="{j}" width="{breite}" customWidth="1"/>' for j, breite in enumerate(breiten, 1)
+    )
+    blatt_xml = (
+        f'<worksheet xmlns="{NS_EXCEL}">'
+        '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'
+        f'<dimension ref="A1:{rechts}{letzte + 2}"/>'
+        '<sheetViews><sheetView showGridLines="0" workbookViewId="0">'
+        f'<pane ySplit="{kopf}" topLeftCell="A{kopf + 1}" activePane="bottomLeft" state="frozen"/>'
+        f'<selection pane="bottomLeft" activeCell="A{kopf + 1}" sqref="A{kopf + 1}"/>'
+        "</sheetView></sheetViews>"
+        '<sheetFormatPr defaultRowHeight="15"/>'
+        f"<cols>{spalten}</cols>"
+        f'<sheetData>{"".join(reihen)}</sheetData>'
+        f'<autoFilter ref="A{kopf}:{rechts}{letzte}"/>'
+        f"{verbergen}"
+        '<printOptions horizontalCentered="1"/>'
+        '<pageMargins left="0.6" right="0.6" top="0.7" bottom="0.7" header="0.3" footer="0.35"/>'
+        f'<pageSetup paperSize="9" orientation="{"landscape" if quer else "portrait"}" fitToHeight="0"/>'
+        f"<headerFooter><oddFooter>{fuss}</oddFooter></headerFooter>"
+        "</worksheet>"
+    )
+    mappe = (
+        f'<workbook xmlns="{NS_EXCEL}" xmlns:r="{NS_OFFICE}">'
+        "<bookViews><workbookView/></bookViews>"
+        f'<sheets><sheet name="{blatt}" sheetId="1" r:id="rId1"/></sheets>'
+        "<definedNames>"
+        f'<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">'
+        f"{blatt}!$A${kopf}:${rechts}${letzte}</definedName>"
+        f'<definedName name="_xlnm.Print_Area" localSheetId="0">{blatt}!$A$1:${rechts}${letzte + 2}</definedName>'
+        # Die Kopfzeile steht auf jeder gedruckten Seite oben
+        f'<definedName name="_xlnm.Print_Titles" localSheetId="0">{blatt}!${kopf}:${kopf}</definedName>'
+        "</definedNames></workbook>"
+    )
+    typ = f"{TYP_OFFICE}.spreadsheetml"
+    return office_datei("xl/workbook.xml", {
+        "xl/workbook.xml": (f"{typ}.sheet.main+xml", mappe),
+        "xl/_rels/workbook.xml.rels": ("", beziehungen([
+            (f"{NS_OFFICE}/worksheet", "worksheets/sheet1.xml"), (f"{NS_OFFICE}/styles", "styles.xml"),
+        ])),
+        "xl/worksheets/sheet1.xml": (f"{typ}.worksheet+xml", blatt_xml),
+        "xl/styles.xml": (f"{typ}.styles+xml", xlsx_stile()),
+    }, t.titel)
+
+
+def docx_stile(groesse: int) -> str:
+    """Formatvorlagen für Word. groesse ist die Schrift in der Tabelle, in halben Punkt."""
+    def schrift(halbe, farbe="", fett=False, name=""):
+        return (
+            (f'<w:rFonts w:ascii="{name}" w:hAnsi="{name}" w:eastAsia="{name}" w:cs="{name}"/>' if name else "")
+            + ("<w:b/>" if fett else "") + (f'<w:color w:val="{farbe}"/>' if farbe else "")
+            + f'<w:sz w:val="{halbe}"/><w:szCs w:val="{halbe}"/>'
+        )
+
+    def stil(kennung, name, lauf, absatz="", basis="Standard"):
+        return (
+            f'<w:style w:type="paragraph" w:styleId="{kennung}"><w:name w:val="{name}"/>'
+            f'<w:basedOn w:val="{basis}"/><w:qFormat/>'
+            + (f"<w:pPr>{absatz}</w:pPr>" if absatz else "") + f"<w:rPr>{lauf}</w:rPr></w:style>"
+        )
+
+    strich = (f'<w:pBdr><w:bottom w:val="single" w:sz="12" w:space="1" w:color="{TAB_TEXT}"/></w:pBdr>'
+              '<w:spacing w:before="60" w:after="240"/>')
+    return (
+        f'<w:styles xmlns:w="{NS_WORD}"><w:docDefaults>'
+        f'<w:rPrDefault><w:rPr>{schrift(20, TAB_TEXT, name=TAB_SCHRIFT)}'
+        '<w:lang w:val="de-DE" w:eastAsia="de-DE" w:bidi="ar-SA"/></w:rPr></w:rPrDefault>'
+        '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
+        "</w:docDefaults>"
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Standard"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+        '<w:style w:type="table" w:default="1" w:styleId="NormaleTabelle"><w:name w:val="Normal Table"/>'
+        '<w:uiPriority w:val="99"/><w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/>'
+        '<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/>'
+        '<w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>'
+        + stil("Titel", "Title", schrift(34, fett=True), '<w:spacing w:after="40"/>')
+        + stil("Untertitel", "Subtitle", schrift(20, TAB_GRAU), '<w:spacing w:after="40"/>')
+        + stil("Angaben", "Angaben", schrift(17, TAB_GRAU))
+        + stil("Pfad", "Pfad", schrift(16, TAB_BLASS, name="Consolas"), '<w:spacing w:before="30"/>')
+        + stil("Linie", "Linie unter dem Kopf", schrift(4), strich)
+        + stil("Tabellenkopf", "Tabellenkopf", schrift(groesse, "FFFFFF", True))
+        + stil("Zelle", "Tabellenzelle", schrift(groesse))
+        + stil("Hauptordner", "Hauptordner", schrift(groesse, fett=True), basis="Zelle")
+        + stil("Hinweis", "Hinweis", schrift(15, TAB_BLASS), '<w:spacing w:before="160"/>')
+        + stil("Fusszeile", "Footer", schrift(15, TAB_BLASS))
+        + "</w:styles>"
+    )
+
+
+def docx_daten(t: Tabelle) -> bytes:
+    """Die Tabelle als Word-Datei. Ein Ordner mit mehreren Unterordnern steht einmal
+    in einer verbundenen Zelle, die Kopfzeile wiederholt sich auf jeder Seite."""
+    n = len(t.spalten)
+    quer, anteile = tabellen_layout(t)
+    breit, hoch = (16838, 11906) if quer else (11906, 16838)     # A4 in Twips (1/20 Punkt)
+    rand = 1134                                                    # 2 cm
+    breite = breit - 2 * rand
+    spalten = [round(anteil * breite / sum(anteile)) for anteil in anteile]
+    spalten[-1] += breite - sum(spalten)
+
+    def absatz(text="", stil="", zusammen=False):
+        stil = f'<w:pPr><w:pStyle w:val="{stil}"/>{"<w:keepNext/>" if zusammen else ""}</w:pPr>' if stil else ""
+        lauf = f'<w:r><w:t xml:space="preserve">{xml_text(text)}</w:t></w:r>' if text else ""
+        return f"<w:p>{stil}{lauf}</w:p>"
+
+    def zelle(j, text, stil, eigenschaften="", zusammen=False):
+        return (f'<w:tc><w:tcPr><w:tcW w:w="{spalten[j]}" w:type="dxa"/>{eigenschaften}</w:tcPr>'
+                f"{absatz(text, stil, zusammen)}</w:tc>")
+
+    dunkel = f'<w:shd w:val="clear" w:color="auto" w:fill="{TAB_TEXT}"/><w:vAlign w:val="center"/>'
+    flaeche = f'<w:shd w:val="clear" w:color="auto" w:fill="{TAB_FLAECHE}"/>'
+    gruppe = f'<w:tcBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="{TAB_GRUPPE}"/></w:tcBorders>'
+    reihen = [
+        '<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="420" w:hRule="atLeast"/><w:tblHeader/></w:trPr>'
+        + "".join(zelle(j, name, "Tabellenkopf", dunkel) for j, name in enumerate(t.spalten)) + "</w:tr>"
+    ]
+    neu = neue_zellen(t.zeilen, n)
+
+    # Zeilen, die mit der nächsten auf derselben Seite bleiben: kleine Gruppen von
+    # Unterordnern ganz, und ein Hauptordner steht nie allein am Seitenende.
+    zusammen = [neu[i][0] and not neu[i + 1][0] for i in range(len(neu) - 1)] + [False]
+    start = 0
+    for i in range(1, len(neu) + 1):
+        if i == len(neu) or neu[i][max(n - 2, 0)]:      # hier endet eine Gruppe
+            if i - start <= ZUSAMMENHALTEN:
+                zusammen[start:i - 1] = [True] * (i - 1 - start)
+            start = i
+
+    for i, z in enumerate(t.zeilen):
+        zellen = []
+        for j in range(n):
+            haupt = j == 0 and n > 1
+            if not neu[i][j]:
+                verbunden = "<w:vMerge/>"
+            elif i + 1 < len(neu) and not neu[i + 1][j]:
+                verbunden = '<w:vMerge w:val="restart"/>'
+            else:
+                verbunden = ""
+            eigenschaften = verbunden + (gruppe if neu[i][0] and n > 1 else "") + (flaeche if haupt else "")
+            text = z[j] if neu[i][j] and j < len(z) else ""
+            zellen.append(zelle(j, text, "Hauptordner" if haupt else "Zelle", eigenschaften, zusammen[i]))
+        reihen.append(f'<w:tr><w:trPr><w:cantSplit/></w:trPr>{"".join(zellen)}</w:tr>')
+
+    raster = "".join(f'<w:gridCol w:w="{b}"/>' for b in spalten)
+    tabelle = (
+        f'<w:tbl><w:tblPr><w:tblW w:w="{breite}" w:type="dxa"/><w:tblBorders>'
+        f'<w:bottom w:val="single" w:sz="8" w:space="0" w:color="{TAB_GRUPPE}"/>'
+        f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{TAB_LINIE}"/>'
+        '</w:tblBorders><w:tblLayout w:type="fixed"/>'
+        '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="115" w:type="dxa"/>'
+        '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="115" w:type="dxa"/></w:tblCellMar>'
+        f'</w:tblPr><w:tblGrid>{raster}</w:tblGrid>{"".join(reihen)}</w:tbl>'
+    )
+    kopf = [absatz(t.titel, "Titel")] + [absatz(text, W_ANGABE[art]) for art, text in t.angaben]
+    kopf.append(absatz(stil="Linie"))
+    ausrichtung = ' w:orient="landscape"' if quer else ""
+    dokument = (
+        f'<w:document xmlns:w="{NS_WORD}" xmlns:r="{NS_OFFICE}"><w:body>'
+        f'{"".join(kopf)}{tabelle}{absatz(t.hinweis, "Hinweis")}'
+        '<w:sectPr><w:footerReference w:type="default" r:id="rId3"/>'
+        f'<w:pgSz w:w="{breit}" w:h="{hoch}"{ausrichtung}/>'
+        f'<w:pgMar w:top="{rand}" w:right="{rand}" w:bottom="{rand}" w:left="{rand}" '
+        'w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>'
+    )
+
+    def feld(name):
+        return f'<w:fldSimple w:instr=" {name} "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+
+    fuss = (
+        f'<w:ftr xmlns:w="{NS_WORD}"><w:p><w:pPr><w:pStyle w:val="Fusszeile"/>'
+        f'<w:tabs><w:tab w:val="right" w:pos="{breite}"/></w:tabs></w:pPr>'
+        f'<w:r><w:t xml:space="preserve">{xml_text(t.fuss)}</w:t></w:r><w:r><w:tab/></w:r>'
+        f'<w:r><w:t xml:space="preserve">Seite </w:t></w:r>{feld("PAGE")}'
+        f'<w:r><w:t xml:space="preserve"> von </w:t></w:r>{feld("NUMPAGES")}</w:p></w:ftr>'
+    )
+    einstellungen_xml = (
+        # Ordnernamen nicht rot unterkringeln, und kein „Kompatibilitätsmodus“ in der Titelleiste
+        f'<w:settings xmlns:w="{NS_WORD}"><w:hideSpellingErrors/><w:hideGrammaticalErrors/>'
+        '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" '
+        'w:val="15"/></w:compat></w:settings>'
+    )
+    typ = f"{TYP_OFFICE}.wordprocessingml"
+    return office_datei("word/document.xml", {
+        "word/document.xml": (f"{typ}.document.main+xml", dokument),
+        "word/_rels/document.xml.rels": ("", beziehungen([
+            (f"{NS_OFFICE}/styles", "styles.xml"), (f"{NS_OFFICE}/settings", "settings.xml"),
+            (f"{NS_OFFICE}/footer", "footer1.xml"),
+        ])),
+        "word/styles.xml": (f"{typ}.styles+xml", docx_stile(20 if n <= 4 else 18 if n <= 6 else 16)),
+        "word/settings.xml": (f"{typ}.settings+xml", einstellungen_xml),
+        "word/footer1.xml": (f"{typ}.footer+xml", fuss),
+    }, t.titel)
+
+
+def speichere(datei: Path, daten: bytes) -> Path:
+    """Schreibt die Datei. Ist die alte gerade in Excel oder Word geöffnet, entsteht
+    daneben eine neue mit der Uhrzeit im Namen."""
+    try:
+        datei.write_bytes(daten)
+    except PermissionError:
+        datei = datei.with_name(f"{datei.stem}_{dt.datetime.now():%H%M%S}{datei.suffix}")
+        datei.write_bytes(daten)
+    return datei
+
+
+# ----------------------------------------------------------------------------
 # Ablauf
 # ----------------------------------------------------------------------------
 
@@ -1044,7 +1549,7 @@ def desktop_ordner() -> Path:
 def einstellungen(argumente=None):
     p = argparse.ArgumentParser(
         description="Erstellt aus einer Ordnerstruktur ein Organigramm als PDF, HTML und TXT "
-                    "(nur Ordner, keine Dateien).",
+                    "und dazu eine Tabelle für Excel und Word (nur Ordner, keine Dateien).",
     )
     p.add_argument("ordner", nargs="?", default=ORDNER, help="Ordner, der dargestellt werden soll")
     p.add_argument("--tiefe", type=int, default=MAX_TIEFE, help=f"Anzahl Ebenen, 0 = alle (Standard: {MAX_TIEFE or 'alle'})")
@@ -1063,6 +1568,10 @@ def einstellungen(argumente=None):
     p.add_argument("--papier", default=PAPIER, help='z. B. "A4 landscape", "A4 portrait", "A3 landscape"')
     p.add_argument("--ausgabe", default=AUSGABE_ORDNER, help="Ordner für die Ergebnisse")
     p.add_argument("--kein-pdf", dest="pdf", action="store_false", default=PDF_ERSTELLEN, help="kein PDF erzeugen")
+    p.add_argument("--kein-excel", dest="excel", action="store_false", default=EXCEL_ERSTELLEN,
+                   help="keine Tabelle für Excel erzeugen")
+    p.add_argument("--kein-word", dest="word", action="store_false", default=WORD_ERSTELLEN,
+                   help="keine Tabelle für Word erzeugen")
     p.add_argument("--nicht-oeffnen", dest="oeffnen", action="store_false", default=PDF_OEFFNEN,
                    help="Ergebnis am Ende nicht automatisch öffnen")
     cfg = p.parse_args(argumente)
@@ -1089,6 +1598,8 @@ class Ergebnis:
     html_datei: Path
     txt_datei: Path
     pdf_datei: Path = None     # None, wenn kein PDF entstanden ist
+    xlsx_datei: Path = None    # None, wenn keine Tabelle gewünscht war
+    docx_datei: Path = None
     pdf_meldung: str = ""
     seiten: int = 0
     zoom: float = 1.0
@@ -1097,7 +1608,7 @@ class Ergebnis:
 
 
 def erstelle(cfg, melde=print, fortschritt=None, abbruch=None) -> Ergebnis:
-    """Liest den Ordner und schreibt PDF, HTML und TXT. Fortschritt geht an melde().
+    """Liest den Ordner und schreibt PDF, HTML, TXT und die Tabellen. Fortschritt geht an melde().
     fortschritt und abbruch gelten wie bei Leser nur für das Einlesen."""
     # In CMD wird aus "D:\Ordner\" ein D:\Ordner" - das Anführungszeichen entfernen
     roh = cfg.ordner.strip().strip('"').strip()
@@ -1129,6 +1640,7 @@ def erstelle(cfg, melde=print, fortschritt=None, abbruch=None) -> Ergebnis:
     if baum.fehler:
         raise OrganigrammFehler(f"Der Ordner kann nicht gelesen werden ({baum.fehler}):\n  {wurzel}")
     gesamt = anzahl_ordner(baum)
+    zeilen = tabellen_zeilen(baum) if cfg.excel or cfg.word else []
     if cfg.zusammenfassen:
         cfg.muster = finde_muster(baum)
     kuerzen(baum, cfg)
@@ -1161,6 +1673,14 @@ def erstelle(cfg, melde=print, fortschritt=None, abbruch=None) -> Ergebnis:
     html_datei.write_text(erzeuge_html(geschaetzt, hoehe > 2.5 * seite), encoding="utf-8")
     txt_datei.write_text(text_baum(baum, wurzel, titel, cfg, heute), encoding="utf-8-sig")
 
+    xlsx_datei = docx_datei = None
+    if cfg.excel or cfg.word:
+        tabelle = baue_tabelle(zeilen, baum, wurzel, titel, cfg, heute, gesamt)
+        if cfg.excel:
+            xlsx_datei = speichere(ausgabe / f"{basis}.xlsx", xlsx_daten(tabelle))
+        if cfg.word:
+            docx_datei = speichere(ausgabe / f"{basis}.docx", docx_daten(tabelle))
+
     pdf_ok, meldung, seiten, zoom = False, "", 0, 1.0
     if cfg.pdf:
         if pdf_datei.exists():
@@ -1171,8 +1691,8 @@ def erstelle(cfg, melde=print, fortschritt=None, abbruch=None) -> Ergebnis:
         melde("Erstelle PDF ...")
         pdf_ok, meldung, seiten, zoom = drucke_passend(erzeuge_html, versuche, html_datei, pdf_datei)
 
-    return Ergebnis(ausgabe, html_datei, txt_datei, pdf_datei if pdf_ok else None, meldung,
-                    seiten, zoom, gesamt, aufgefuehrt(baum))
+    return Ergebnis(ausgabe, html_datei, txt_datei, pdf_datei if pdf_ok else None, xlsx_datei, docx_datei,
+                    meldung, seiten, zoom, gesamt, aufgefuehrt(baum))
 
 
 def seiten_text(e: Ergebnis) -> str:
@@ -1193,6 +1713,10 @@ def main() -> int:
         print(f"  {e.pdf_datei.name}   -> zum Verschicken an die Mail anhängen ({seiten_text(e)})")
     print(f"  {e.html_datei.name}  -> öffnet im Browser, gekürzte Ordner lassen sich aufklappen")
     print(f"  {e.txt_datei.name}   -> Text kann direkt in eine Mail kopiert werden")
+    if e.xlsx_datei:
+        print(f"  {e.xlsx_datei.name}  -> Tabelle für Excel, alle Ordner, zum Filtern und Ergänzen")
+    if e.docx_datei:
+        print(f"  {e.docx_datei.name}  -> Tabelle für Word, zum Austeilen")
     if cfg.pdf and not e.pdf_datei:
         print(f"\nPDF konnte nicht automatisch erstellt werden: {e.pdf_meldung}")
         print("So geht es von Hand: HTML-Datei öffnen, Strg+P drücken, 'Als PDF speichern' wählen.")

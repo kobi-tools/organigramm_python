@@ -107,7 +107,10 @@ jobs:
           $output = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'Testexport')
           $app = Join-Path $installPath 'Organigramm.exe'
           $export = Start-Process $app -Wait -PassThru -WindowStyle Hidden -ArgumentList '--ohne-fenster',"`"$($source.Parent.FullName)`"","--ausgabe=`"$($output.FullName)`"",'--tiefe=2','--kein-pdf'
-          if ($export.ExitCode -or !(Get-ChildItem $output -Filter '*.html')) { throw 'HTML-Export fehlgeschlagen.' }
+          if ($export.ExitCode) { throw "Export: $($export.ExitCode)" }
+          foreach ($endung in 'html', 'xlsx', 'docx') {
+            if (!(Get-ChildItem $output -Filter "*.$endung")) { throw "Der Export hat keine $endung-Datei erzeugt." }
+          }
           $uninstall = Join-Path $installPath 'unins000.exe'
           $result = Start-Process $uninstall -Wait -PassThru -WindowStyle Hidden -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
           if ($result.ExitCode -or (Test-Path $app) -or (Test-Path $key)) { throw 'Deinstallation fehlgeschlagen.' }
