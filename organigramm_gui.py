@@ -146,6 +146,8 @@ class Fenster(tk.Tk):
         self.ordner = tk.StringVar(value=kern.ORDNER)
         self.tiefe = tk.StringVar(value=tiefe_text(kern.MAX_TIEFE))
         self.ziel = tk.StringVar(value=str(kern.desktop_ordner()))
+        self.excel = tk.BooleanVar(value=kern.EXCEL_ERSTELLEN)
+        self.word = tk.BooleanVar(value=kern.WORD_ERSTELLEN)
         self.erweitert = tk.BooleanVar(value=False)
         self.ueberschrift = tk.StringVar(value=kern.TITEL)
         self.untertitel = tk.StringVar(value=kern.UNTERTITEL)
@@ -187,31 +189,41 @@ class Fenster(tk.Tk):
 
         self.zeile_pfad(rahmen, 4, "Speichern in:", self.ziel, "Wohin sollen die Ergebnisse?")
 
+        ttk.Label(rahmen, text="Als Tabelle:").grid(row=5, column=0, sticky="w", pady=4)
+        tabelle = ttk.Frame(rahmen)
+        tabelle.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=4)
+        ttk.Checkbutton(tabelle, text="Excel", variable=self.excel).grid(row=0, column=0)
+        ttk.Checkbutton(tabelle, text="Word", variable=self.word).grid(row=0, column=1, padx=(14, 0))
+        ttk.Label(
+            tabelle, style="Hinweis.TLabel", text="Listet alle Ordner bis zur gewählten Tiefe auf, zum Austeilen.",
+        ).grid(row=0, column=2, padx=(14, 0))
+
         ttk.Checkbutton(
             rahmen, text="Erweiterte Einstellungen", variable=self.erweitert, command=self.erweitert_umschalten,
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 2))
 
         self.bereich_erweitert = self.baue_erweitert(rahmen)
-        self.bereich_erweitert.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(2, 4))
+        self.bereich_erweitert.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(2, 4))
         self.bereich_erweitert.grid_remove()
 
-        ttk.Separator(rahmen).grid(row=7, column=0, columnspan=3, sticky="ew", pady=(10, 10))
+        ttk.Separator(rahmen).grid(row=8, column=0, columnspan=3, sticky="ew", pady=(10, 10))
 
         self.balken = ttk.Progressbar(rahmen, mode="determinate", maximum=100)
-        self.balken.grid(row=8, column=0, columnspan=3, sticky="ew")
+        self.balken.grid(row=9, column=0, columnspan=3, sticky="ew")
         self.statuszeile = ttk.Label(rahmen, textvariable=self.status, wraplength=620, justify="left")
-        self.statuszeile.grid(row=9, column=0, columnspan=3, sticky="w", pady=(6, 10))
+        self.statuszeile.grid(row=10, column=0, columnspan=3, sticky="w", pady=(6, 10))
         rahmen.bind("<Configure>", lambda e: self.statuszeile.configure(wraplength=max(e.width - 40, 300)))
 
         aktionen = ttk.Frame(rahmen)
-        aktionen.grid(row=10, column=0, columnspan=3, sticky="ew")
+        aktionen.grid(row=11, column=0, columnspan=3, sticky="ew")
         aktionen.columnconfigure(0, weight=1)
         self.knopf_web = ttk.Button(aktionen, text="Web veröffentlichen …", command=self.web_starten)
         self.knopf_web.grid(row=0, column=0, sticky="w", padx=(0, 12))
         knoepfe = ttk.Frame(aktionen)
         knoepfe.grid(row=0, column=1, sticky="e")
-        self.knopf_ergebnis = ttk.Button(knoepfe, text="Ergebnis öffnen", command=self.ergebnis_oeffnen, state="disabled")
+        self.knopf_ergebnis = ttk.Button(knoepfe, text="Ergebnis öffnen ▾", command=self.ergebnis_waehlen, state="disabled")
         self.knopf_ergebnis.grid(row=0, column=0, padx=(0, 6))
+        self.menue_ergebnis = tk.Menu(self, tearoff=False)
         self.knopf_ziel = ttk.Button(knoepfe, text="Speicherort öffnen", command=self.ziel_oeffnen, state="disabled")
         self.knopf_ziel.grid(row=0, column=1, padx=(0, 12))
         self.knopf_start = ttk.Button(knoepfe, text="Erstellen", style="Haupt.TButton", command=self.starten)
@@ -222,7 +234,7 @@ class Fenster(tk.Tk):
         self.knopf_start.focus_set()
 
         link = ttk.Label(rahmen, text="Quellcode: Github", style="Link.TLabel", cursor="hand2")
-        link.grid(row=11, column=0, columnspan=3, sticky="sw", pady=(8, 0))
+        link.grid(row=12, column=0, columnspan=3, sticky="sw", pady=(8, 0))
         link.bind("<Button-1>", lambda _: self.quellcode_oeffnen())
 
     def zeile_pfad(self, eltern, zeile: int, text: str, variable: tk.StringVar, frage: str):
@@ -334,6 +346,10 @@ class Fenster(tk.Tk):
             teile.append("--dateien")
         if not self.pfad.get():
             teile.append("--ohne-pfad")
+        if not self.excel.get():
+            teile.append("--kein-excel")
+        if not self.word.get():
+            teile.append("--kein-word")
         return teile + ["--", ordner]
 
     def starten(self):
@@ -736,9 +752,17 @@ class Fenster(tk.Tk):
     def fertig(self, e: kern.Ergebnis):
         self.arbeit_beendet(True)
         self.ergebnis = e
+        self.menue_ergebnis.delete(0, "end")
+        for text, datei in (("PDF", e.pdf_datei), ("Excel-Tabelle", e.xlsx_datei), ("Word-Tabelle", e.docx_datei),
+                            ("HTML im Browser", e.html_datei), ("Text", e.txt_datei)):
+            if datei:
+                self.menue_ergebnis.add_command(label=text, command=lambda datei=datei: kern.oeffne(datei))
         self.knopf_ergebnis.configure(state="normal")
         self.knopf_ziel.configure(state="normal")
         umfang = f"{e.gesamt} Ordner gelesen, {e.aufgefuehrt} davon einzeln aufgeführt"
+        tabellen = " und ".join(name for name, datei in (("Excel", e.xlsx_datei), ("Word", e.docx_datei)) if datei)
+        if tabellen:
+            umfang += f". Dazu die Tabelle für {tabellen} mit allen Ordnern"
         ort = f"Gespeichert in: {e.ausgabe}"
         if e.pdf_datei:
             self.status.set(f"Fertig: {e.pdf_datei.name} ({kern.seiten_text(e)}). {umfang}.\n{ort}")
@@ -759,9 +783,10 @@ class Fenster(tk.Tk):
         self.status.set(status)
         messagebox.showerror(TITEL, text, parent=self)
 
-    def ergebnis_oeffnen(self):
-        if self.ergebnis:
-            kern.oeffne(self.ergebnis.pdf_datei or self.ergebnis.html_datei)
+    def ergebnis_waehlen(self):
+        """Klappt unter dem Knopf die erstellten Dateien zur Auswahl auf: PDF, Excel, Word ..."""
+        knopf = self.knopf_ergebnis
+        self.menue_ergebnis.tk_popup(knopf.winfo_rootx(), knopf.winfo_rooty() + knopf.winfo_height())
 
     def ziel_oeffnen(self):
         if self.ergebnis:
