@@ -33,6 +33,7 @@ Starten
       py ordner_organigramm_v2.py "D:\Ordner" --tiefe 2
       py ordner_organigramm_v2.py "D:\Ordner" --max 0   (nichts kürzen, alles auflisten)
       py ordner_organigramm_v2.py "D:\Ordner" --kein-word   (ohne Word-Tabelle, --kein-excel ebenso)
+      py ordner_organigramm_v2.py "D:\Ordner" --eigene-spalte "Zuständig"   (leere Spalte zum Eintragen)
       py ordner_organigramm_v2.py -h                    (zeigt alle Optionen)
 """
 
@@ -117,6 +118,11 @@ PDF_OEFFNEN = True
 # Die Tabelle listet alle Ordner bis MAX_TIEFE auf. Gekürzt wird dort nichts.
 EXCEL_ERSTELLEN = True
 WORD_ERSTELLEN = True
+
+# Leere Spalte rechts an die Tabelle anhängen, in die sich z. B. Mitarbeiter eintragen.
+# Der Text ist die Überschrift der Spalte. Leer = keine. Mehrere mit Semikolon trennen.
+# Beispiel: EIGENE_SPALTE = "Zuständig"   oder   EIGENE_SPALTE = "Zuständig; Vertretung"
+EIGENE_SPALTE = ""
 
 # Ordner mit diesen Namen werden übersprungen (Groß-/Kleinschreibung egal, * und ? erlaubt).
 IGNORIEREN = [
@@ -1035,12 +1041,14 @@ TYP_ANGABEN = "application/vnd.openxmlformats-package.core-properties+xml"
 # Nummern der Zellformate, wie xlsx_stile() sie anlegt. Bei Hauptordner und Zelle
 # kommt die Linie dazu: +0 keine, +1 zwischen Ordnern, +2 über einem Hauptordner.
 X_TITEL, X_KOPF, X_HINWEIS, X_HAUPTORDNER, X_ZELLE, X_ENDE = 1, 5, 6, 7, 10, 13
+X_EINTRAG = 14           # leere Zelle zum Eintragen, +1 über einem Hauptordner
 X_ANGABE = {"unter": (2, 17), "meta": (3, 15), "pfad": (4, 14)}     # Format und Zeilenhöhe
 W_ANGABE = {"unter": "Untertitel", "meta": "Angaben", "pfad": "Pfad"}
 
 # So viele Spalteneinheiten von Excel passen bei 10 Punkt auf eine A4-Seite
 SEITE_HOCH, SEITE_QUER = 88, 132
 ZELLEN_RAND = 2.5        # Abstand zwischen Text und Zellrand, links und rechts zusammen
+EINTRAG_BREITE = 24      # so breit ist eine Spalte zum Eintragen mindestens, reicht für einen Namen
 # In Word bleiben so kleine Gruppen von Unterordnern auf einer Seite zusammen
 ZUSAMMENHALTEN = 10
 
@@ -1049,10 +1057,11 @@ ZUSAMMENHALTEN = 10
 class Tabelle:
     titel: str
     angaben: list      # Zeilen unter der Überschrift als (Art, Text): "unter", "meta" oder "pfad"
-    spalten: list      # Überschriften der Spalten
+    spalten: list      # Überschriften der Spalten mit Ordnern
     zeilen: list       # je Zeile ein Pfad ab dem Hauptordner, als Tupel
     hinweis: str
     fuss: str          # steht auf jeder Seite unten links
+    eintragen: list = field(default_factory=list)    # Überschriften leerer Spalten zum Eintragen
 
 
 def tabellen_zeilen(baum: Ordner) -> list:
@@ -1090,6 +1099,7 @@ def baue_tabelle(zeilen: list, baum: Ordner, wurzelpfad: str, titel: str, cfg, h
         zeilen=zeilen or [("(keine Unterordner)",)],
         hinweis=hinweise(baum, cfg, als_html=False)[0],
         fuss=f"{titel} · Stand {heute:%d.%m.%Y}",
+        eintragen=cfg.eigene_spalten,
     )
 
 
@@ -1122,9 +1132,10 @@ def text_breite(text: str, fett: bool = False) -> float:
 
 
 def tabellen_layout(t: Tabelle):
-    """Teilt die Seitenbreite auf die Spalten auf. Liefert (Querformat?, Breiten in
-    Excel-Einheiten). Jede Spalte bekommt Platz für ihren längsten Namen. Einzelne
-    Ausreißer zählen nicht mit, sie brechen in der Zelle um."""
+    """Teilt die Seitenbreite auf die Spalten auf, erst die mit Ordnern, dann die zum
+    Eintragen. Liefert (Querformat?, Breiten in Excel-Einheiten). Jede Spalte bekommt
+    Platz für ihren längsten Namen. Einzelne Ausreißer zählen nicht mit, sie brechen
+    in der Zelle um."""
     n = len(t.spalten)
     wunsch = []
     for j, kopf in enumerate(t.spalten):
@@ -1135,6 +1146,8 @@ def tabellen_layout(t: Tabelle):
             ueblich = breiten[int(0.9 * (len(breiten) - 1))]
             breite = min(breiten[-1], max(1.2 * ueblich, 34))
         wunsch.append(min(max(breite, text_breite(kopf, True), 12), 60))
+    # Eine lange Überschrift bricht um, statt den Ordnern den Platz zu nehmen
+    wunsch += [min(max(text_breite(kopf, True), EINTRAG_BREITE), 1.5 * EINTRAG_BREITE) for kopf in t.eintragen]
     quer = sum(wunsch) > 1.03 * SEITE_HOCH
     seite = SEITE_QUER if quer else SEITE_HOCH
     return quer, [round(breite * seite / sum(wunsch), 1) for breite in wunsch]
@@ -1204,8 +1217,10 @@ def xlsx_stile() -> str:
         return (f'<fill><patternFill patternType="solid"><fgColor rgb="FF{farbe}"/>'
                 '<bgColor indexed="64"/></patternFill></fill>')
 
-    def linie_oben(farbe):
-        return f'<border><left/><right/><top style="thin"><color rgb="FF{farbe}"/></top><bottom/><diagonal/></border>'
+    def linien_an(oben="", links=""):
+        def seite(name, farbe):
+            return f'<{name} style="thin"><color rgb="FF{farbe}"/></{name}>' if farbe else f"<{name}/>"
+        return f'<border>{seite("left", links)}<right/>{seite("top", oben)}<bottom/><diagonal/></border>'
 
     schriften = [
         schrift(10), schrift(16, fett=True), schrift(10, TAB_GRAU), schrift(9, TAB_GRAU),
@@ -1216,15 +1231,18 @@ def xlsx_stile() -> str:
         '<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>',
         flaeche(TAB_TEXT), flaeche(TAB_FLAECHE),
     ]
-    linien = ["<border><left/><right/><top/><bottom/><diagonal/></border>", linie_oben(TAB_LINIE), linie_oben(TAB_GRUPPE)]
+    # Die letzten beiden haben links einen Strich: Er trennt die Spalten zum Eintragen ab
+    linien = [linien_an(), linien_an(TAB_LINIE), linien_an(TAB_GRUPPE),
+              linien_an(TAB_LINIE, TAB_LINIE), linien_an(TAB_GRUPPE, TAB_LINIE)]
     mitte = '<alignment vertical="center"/>'
-    kopf = '<alignment horizontal="left" vertical="center" indent="1"/>'
+    kopf = '<alignment horizontal="left" vertical="center" wrapText="1" indent="1"/>'
     zelle = '<alignment horizontal="left" vertical="center" wrapText="1" indent="1"/>'
     # (Schrift, Fläche, Linie, Ausrichtung) in der Reihenfolge der X_-Nummern
     formate = [(0, 0, 0, ""), (1, 0, 0, mitte), (2, 0, 0, mitte), (3, 0, 0, mitte), (4, 0, 0, mitte),
                (5, 2, 0, kopf), (7, 0, 0, mitte)]
     formate += [(6, 3, linie, zelle) for linie in range(3)] + [(0, 0, linie, zelle) for linie in range(3)]
     formate.append((0, 0, 2, ""))
+    formate += [(0, 0, 3, zelle), (0, 0, 4, zelle)]
     xfs = "".join(
         f'<xf numFmtId="0" fontId="{s}" fillId="{f}" borderId="{l}" xfId="0" applyFont="1" applyFill="1" '
         f'applyBorder="1" applyAlignment="1">{a}</xf>'
@@ -1247,11 +1265,14 @@ def xlsx_stile() -> str:
 def xlsx_daten(t: Tabelle) -> bytes:
     """Die Tabelle als Excel-Datei. Jede Zeile enthält den ganzen Pfad, damit Filtern und
     Sortieren funktionieren. Wiederholte Namen blendet eine bedingte Formatierung aus."""
-    n = len(t.spalten)
+    n = len(t.spalten)                      # Spalten mit Ordnern, rechts davon die zum Eintragen
+    koepfe = t.spalten + t.eintragen
     # Zusammen sind die Spalten so breit wie die Seite, dann druckt Excel in voller Größe
     quer, breiten = tabellen_layout(t)
-    rechts = spalte_xlsx(n - 1)
+    rechts = spalte_xlsx(len(koepfe) - 1)
     blatt = "Ordnerstruktur"
+    # Feste Zeilenhöhe für etwas Luft, mit Spalte zum Eintragen genug für Handschrift
+    hoehe = 24 if t.eintragen else 19.5
 
     def zelle(spalte, zeile, stil, text=""):
         ort = f'r="{spalte_xlsx(spalte)}{zeile}" s="{stil}"'
@@ -1266,11 +1287,13 @@ def xlsx_daten(t: Tabelle) -> bytes:
     reihen = [reihe(1, [zelle(0, 1, X_TITEL, t.titel)], 27)]
     for art, text in t.angaben:
         zeile = len(reihen) + 1
-        stil, hoehe = X_ANGABE[art]
-        reihen.append(reihe(zeile, [zelle(0, zeile, stil, text)], hoehe))
+        stil, angabe_hoehe = X_ANGABE[art]
+        reihen.append(reihe(zeile, [zelle(0, zeile, stil, text)], angabe_hoehe))
     reihen.append(reihe(len(reihen) + 1, [], 8))
     kopf = len(reihen) + 1
-    reihen.append(reihe(kopf, [zelle(j, kopf, X_KOPF, name) for j, name in enumerate(t.spalten)], 24))
+    # Passt eine Überschrift nicht in ihre Spalte, bricht sie um und Excel bestimmt die Höhe
+    passt = all(text_breite(name, True) <= breiten[j] for j, name in enumerate(koepfe))
+    reihen.append(reihe(kopf, [zelle(j, kopf, X_KOPF, name) for j, name in enumerate(koepfe)], 24 if passt else 0))
 
     for z, neu in zip(t.zeilen, neue_zellen(t.zeilen, n)):
         zeile = len(reihen) + 1
@@ -1282,10 +1305,12 @@ def xlsx_daten(t: Tabelle) -> bytes:
             zellen.append(zelle(j, zeile, (X_HAUPTORDNER if haupt else X_ZELLE) + linie, text))
             if neu[j] and text_breite(text, haupt) > breiten[j]:
                 einzeilig = False
-        # Feste Höhe für etwas Luft. Bricht ein langer Name um, bestimmt Excel die Höhe selbst.
-        reihen.append(reihe(zeile, zellen, 19.5 if einzeilig else 0))
+        leer = X_EINTRAG + (1 if neu[0] and n > 1 else 0)
+        zellen += [zelle(j, zeile, leer) for j in range(n, len(koepfe))]
+        # Bricht ein langer Name um, bestimmt Excel die Höhe selbst
+        reihen.append(reihe(zeile, zellen, hoehe if einzeilig else 0))
     letzte = len(reihen)
-    reihen.append(reihe(letzte + 1, [zelle(j, letzte + 1, X_ENDE) for j in range(n)], 8))
+    reihen.append(reihe(letzte + 1, [zelle(j, letzte + 1, X_ENDE) for j in range(len(koepfe))], 8))
     reihen.append(reihe(letzte + 2, [zelle(0, letzte + 2, X_HINWEIS, t.hinweis)], 15))
 
     verbergen = ""
@@ -1392,7 +1417,8 @@ def docx_stile(groesse: int) -> str:
 def docx_daten(t: Tabelle) -> bytes:
     """Die Tabelle als Word-Datei. Ein Ordner mit mehreren Unterordnern steht einmal
     in einer verbundenen Zelle, die Kopfzeile wiederholt sich auf jeder Seite."""
-    n = len(t.spalten)
+    n = len(t.spalten)                      # Spalten mit Ordnern, rechts davon die zum Eintragen
+    koepfe = t.spalten + t.eintragen
     quer, anteile = tabellen_layout(t)
     breit, hoch = (16838, 11906) if quer else (11906, 16838)     # A4 in Twips (1/20 Punkt)
     rand = 1134                                                    # 2 cm
@@ -1411,10 +1437,12 @@ def docx_daten(t: Tabelle) -> bytes:
 
     dunkel = f'<w:shd w:val="clear" w:color="auto" w:fill="{TAB_TEXT}"/><w:vAlign w:val="center"/>'
     flaeche = f'<w:shd w:val="clear" w:color="auto" w:fill="{TAB_FLAECHE}"/>'
-    gruppe = f'<w:tcBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="{TAB_GRUPPE}"/></w:tcBorders>'
+    oben = f'<w:top w:val="single" w:sz="8" w:space="0" w:color="{TAB_GRUPPE}"/>'
+    links = f'<w:left w:val="single" w:sz="4" w:space="0" w:color="{TAB_LINIE}"/>'
+    gruppe = f"<w:tcBorders>{oben}</w:tcBorders>"
     reihen = [
         '<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="420" w:hRule="atLeast"/><w:tblHeader/></w:trPr>'
-        + "".join(zelle(j, name, "Tabellenkopf", dunkel) for j, name in enumerate(t.spalten)) + "</w:tr>"
+        + "".join(zelle(j, name, "Tabellenkopf", dunkel) for j, name in enumerate(koepfe)) + "</w:tr>"
     ]
     neu = neue_zellen(t.zeilen, n)
 
@@ -1441,16 +1469,20 @@ def docx_daten(t: Tabelle) -> bytes:
             eigenschaften = verbunden + (gruppe if neu[i][0] and n > 1 else "") + (flaeche if haupt else "")
             text = z[j] if neu[i][j] and j < len(z) else ""
             zellen.append(zelle(j, text, "Hauptordner" if haupt else "Zelle", eigenschaften, zusammen[i]))
+        # Leere Zellen zum Eintragen, ein Strich links trennt sie von den Ordnern
+        leer = f'<w:tcBorders>{oben if neu[i][0] and n > 1 else ""}{links}</w:tcBorders>'
+        zellen += [zelle(j, "", "Zelle", leer, zusammen[i]) for j in range(n, len(koepfe))]
         reihen.append(f'<w:tr><w:trPr><w:cantSplit/></w:trPr>{"".join(zellen)}</w:tr>')
 
     raster = "".join(f'<w:gridCol w:w="{b}"/>' for b in spalten)
+    luft = 110 if t.eintragen else 60       # über und unter dem Text, mehr Platz für Handschrift
     tabelle = (
         f'<w:tbl><w:tblPr><w:tblW w:w="{breite}" w:type="dxa"/><w:tblBorders>'
         f'<w:bottom w:val="single" w:sz="8" w:space="0" w:color="{TAB_GRUPPE}"/>'
         f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="{TAB_LINIE}"/>'
         '</w:tblBorders><w:tblLayout w:type="fixed"/>'
-        '<w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="115" w:type="dxa"/>'
-        '<w:bottom w:w="60" w:type="dxa"/><w:right w:w="115" w:type="dxa"/></w:tblCellMar>'
+        f'<w:tblCellMar><w:top w:w="{luft}" w:type="dxa"/><w:left w:w="115" w:type="dxa"/>'
+        f'<w:bottom w:w="{luft}" w:type="dxa"/><w:right w:w="115" w:type="dxa"/></w:tblCellMar>'
         f'</w:tblPr><w:tblGrid>{raster}</w:tblGrid>{"".join(reihen)}</w:tbl>'
     )
     kopf = [absatz(t.titel, "Titel")] + [absatz(text, W_ANGABE[art]) for art, text in t.angaben]
@@ -1488,7 +1520,7 @@ def docx_daten(t: Tabelle) -> bytes:
             (f"{NS_OFFICE}/styles", "styles.xml"), (f"{NS_OFFICE}/settings", "settings.xml"),
             (f"{NS_OFFICE}/footer", "footer1.xml"),
         ])),
-        "word/styles.xml": (f"{typ}.styles+xml", docx_stile(20 if n <= 4 else 18 if n <= 6 else 16)),
+        "word/styles.xml": (f"{typ}.styles+xml", docx_stile(20 if len(koepfe) <= 4 else 18 if len(koepfe) <= 6 else 16)),
         "word/settings.xml": (f"{typ}.settings+xml", einstellungen_xml),
         "word/footer1.xml": (f"{typ}.footer+xml", fuss),
     }, t.titel)
@@ -1572,6 +1604,8 @@ def einstellungen(argumente=None):
                    help="keine Tabelle für Excel erzeugen")
     p.add_argument("--kein-word", dest="word", action="store_false", default=WORD_ERSTELLEN,
                    help="keine Tabelle für Word erzeugen")
+    p.add_argument("--eigene-spalte", default=EIGENE_SPALTE, metavar="NAME",
+                   help='leere Spalte zum Eintragen an die Tabelle anhängen, z. B. "Zuständig" (mehrere mit ; trennen)')
     p.add_argument("--nicht-oeffnen", dest="oeffnen", action="store_false", default=PDF_OEFFNEN,
                    help="Ergebnis am Ende nicht automatisch öffnen")
     cfg = p.parse_args(argumente)
@@ -1584,6 +1618,7 @@ def einstellungen(argumente=None):
         # --max 0 heißt: wirklich gar nichts kürzen
         cfg.max_unter_haupt = MAX_UNTER_HAUPTORDNER if cfg.max_pro_ordner else 0
     cfg.max_unter_haupt = max(0, cfg.max_unter_haupt)
+    cfg.eigene_spalten = [name.strip() for name in cfg.eigene_spalte.split(";") if name.strip()]
     cfg.muster = {}
     return cfg
 

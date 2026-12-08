@@ -46,6 +46,9 @@ TIEFEN = {
     "Alle Ebenen": 0,
 }
 
+# Vorgeschlagene Überschrift für die leere Spalte, in die sich Mitarbeiter eintragen
+SPALTE_VORSCHLAG = "Zuständig"
+
 
 def ressource(name: str) -> str:
     """Pfad zu einer mitgelieferten Datei, im Skript wie in der .exe."""
@@ -148,6 +151,8 @@ class Fenster(tk.Tk):
         self.ziel = tk.StringVar(value=str(kern.desktop_ordner()))
         self.excel = tk.BooleanVar(value=kern.EXCEL_ERSTELLEN)
         self.word = tk.BooleanVar(value=kern.WORD_ERSTELLEN)
+        self.spalte_an = tk.BooleanVar(value=bool(kern.EIGENE_SPALTE))
+        self.spalte = tk.StringVar(value=kern.EIGENE_SPALTE or SPALTE_VORSCHLAG)
         self.erweitert = tk.BooleanVar(value=False)
         self.ueberschrift = tk.StringVar(value=kern.TITEL)
         self.untertitel = tk.StringVar(value=kern.UNTERTITEL)
@@ -189,14 +194,27 @@ class Fenster(tk.Tk):
 
         self.zeile_pfad(rahmen, 4, "Speichern in:", self.ziel, "Wohin sollen die Ergebnisse?")
 
-        ttk.Label(rahmen, text="Als Tabelle:").grid(row=5, column=0, sticky="w", pady=4)
+        ttk.Label(rahmen, text="Als Tabelle:").grid(row=5, column=0, sticky="nw", pady=4)
         tabelle = ttk.Frame(rahmen)
         tabelle.grid(row=5, column=1, columnspan=2, sticky="w", padx=(8, 0), pady=4)
-        ttk.Checkbutton(tabelle, text="Excel", variable=self.excel).grid(row=0, column=0)
-        ttk.Checkbutton(tabelle, text="Word", variable=self.word).grid(row=0, column=1, padx=(14, 0))
+        # Jede Zeile in einem eigenen Rahmen, sonst zieht die untere die obere auseinander
+        formate = ttk.Frame(tabelle)
+        formate.grid(row=0, column=0, sticky="w")
+        ttk.Checkbutton(formate, text="Excel", variable=self.excel).grid(row=0, column=0)
+        ttk.Checkbutton(formate, text="Word", variable=self.word).grid(row=0, column=1, padx=(14, 0))
         ttk.Label(
-            tabelle, style="Hinweis.TLabel", text="Listet alle Ordner bis zur gewählten Tiefe auf, zum Austeilen.",
+            formate, style="Hinweis.TLabel", text="Listet alle Ordner bis zur gewählten Tiefe auf, zum Austeilen.",
         ).grid(row=0, column=2, padx=(14, 0))
+        eigene = ttk.Frame(tabelle)
+        eigene.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(
+            eigene, text="Leere Spalte zum Eintragen:", variable=self.spalte_an, command=self.spalte_umschalten,
+        ).grid(row=0, column=0)
+        self.feld_spalte = ttk.Entry(eigene, textvariable=self.spalte, width=22)
+        self.feld_spalte.grid(row=0, column=1, padx=(8, 0))
+        ttk.Label(eigene, style="Hinweis.TLabel", text="Überschrift frei wählbar, mehrere mit ; trennen").grid(
+            row=0, column=2, padx=(12, 0))
+        self.spalte_umschalten()
 
         ttk.Checkbutton(
             rahmen, text="Erweiterte Einstellungen", variable=self.erweitert, command=self.erweitert_umschalten,
@@ -287,6 +305,9 @@ class Fenster(tk.Tk):
         self.update_idletasks()
         self.geometry(f"{self.winfo_width()}x{self.winfo_reqheight()}")
 
+    def spalte_umschalten(self):
+        self.feld_spalte.configure(state="normal" if self.spalte_an.get() else "disabled")
+
     def grenzen_umschalten(self):
         zustand = "disabled" if self.alles.get() else "normal"
         self.feld_ordner.configure(state=zustand)
@@ -328,6 +349,14 @@ class Fenster(tk.Tk):
                 )
                 return None
 
+        eigene_spalte = self.spalte.get().strip() if self.spalte_an.get() else ""
+        if self.spalte_an.get() and not eigene_spalte.replace(";", "").strip():
+            messagebox.showinfo(
+                TITEL, "Bitte eine Überschrift für die Spalte zum Eintragen angeben, zum Beispiel "
+                       f"„{SPALTE_VORSCHLAG}“.", parent=self,
+            )
+            return None
+
         papier, spalten = PAPIERE[self.papier.get()]
         teile = [
             f"--tiefe={TIEFEN[self.tiefe.get()]}",
@@ -338,6 +367,7 @@ class Fenster(tk.Tk):
             f"--ausgabe={ziel}",
             f"--titel={self.ueberschrift.get()}",
             f"--untertitel={self.untertitel.get()}",
+            f"--eigene-spalte={eigene_spalte}",
             "--nicht-oeffnen",
         ]
         if not self.zusammenfassen.get():

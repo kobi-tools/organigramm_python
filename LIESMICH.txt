@@ -21,6 +21,10 @@ Tabelle für Excel und Word
   dort nichts.
   Die Word-Datei ist zum Austeilen gedacht. In der Excel-Datei lässt sich
   filtern, sortieren und ergänzen.
+  Mit dem Haken "Leere Spalte zum Eintragen" bekommt die Tabelle rechts
+  eine leere Spalte, z. B. damit sich Mitarbeiter je Ordner eintragen.
+  Die Überschrift ist frei wählbar, vorgeschlagen wird "Zuständig".
+  Mehrere Spalten mit Semikolon trennen: Zuständig; Vertretung
   Wer keine Tabelle braucht, nimmt die Haken bei "Excel" und "Word" heraus.
   "Ergebnis öffnen" zeigt nach dem Erstellen alle Dateien zur Auswahl.
 
