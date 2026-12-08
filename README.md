@@ -36,6 +36,8 @@ Neben dem Organigramm speichert **Erstellen** die Ordner als Tabelle: eine `.xls
 - **Word** ist zum Austeilen gedacht. Ein Ordner mit mehreren Unterordnern steht einmal in einer verbundenen Zelle, die Kopfzeile wiederholt sich auf jeder Seite, und kleine Gruppen von Unterordnern bleiben auf einer Seite zusammen.
 - **Excel** sieht gedruckt genauso aus, enthält aber in jeder Zeile den ganzen Pfad. Wiederholte Namen sind nur ausgeblendet. So funktionieren Filtern und Sortieren, und eigene Spalten lassen sich ergänzen.
 
+Mit dem Haken **Leere Spalte zum Eintragen** bekommt die Tabelle rechts eine leere Spalte, zum Beispiel damit sich Mitarbeiter je Ordner als zuständig eintragen. Die Überschrift ist frei wählbar, vorgeschlagen wird „Zuständig“. Mehrere Spalten trennst du mit Semikolon, etwa `Zuständig; Vertretung`. Die Zeilen sind dann etwas höher, damit auf dem Ausdruck Platz für Handschrift bleibt. Auf der Kommandozeile heißt die Option `--eigene-spalte "Zuständig"`.
+
 Schmale Tabellen stehen im Hochformat, breite im Querformat. Die Haken **Excel** und **Word** im Fenster schalten die Tabellen einzeln ab, auf der Kommandozeile `--kein-excel` und `--kein-word`. Nach dem Erstellen öffnet **Ergebnis öffnen** jede der erstellten Dateien.
 
 ### Ordnerstruktur im Web veröffentlichen
